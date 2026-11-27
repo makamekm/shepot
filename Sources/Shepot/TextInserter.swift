@@ -133,14 +133,14 @@ final class TextInserter {
         guard !text.isEmpty else { return InsertionResult(outcome: .failed, message: "Нет текста для вставки.") }
         guard let target else { return InsertionResult(outcome: .failed, message: "Выберите поле ввода и нажмите «Вставить в поле».") }
         guard !target.secure else { return InsertionResult(outcome: .failed, message: "В поле пароля текст не вводится. Выберите обычное поле.") }
-        // Stopping happens on Control down. Wait for key-up before injecting text.
+        // Wait for the activation shortcut modifiers to be released before injecting text.
         for _ in 0..<100 {
             if !modifiersDown() { break }
             do { try await Task.sleep(nanoseconds: 30_000_000) }
             catch { return InsertionResult(outcome: .failed, message: "Вставка отменена.") }
         }
         guard !Task.isCancelled else { return InsertionResult(outcome: .failed, message: "Вставка отменена.") }
-        guard !modifiersDown() else { return InsertionResult(outcome: .failed, message: "Отпустите Control и нажмите «Вставить в поле».") }
+        guard !modifiersDown() else { return InsertionResult(outcome: .failed, message: "Отпустите клавиши сочетания и нажмите «Вставить в поле».") }
         if let problem = target.focusProblem() { return InsertionResult(outcome: .failed, message: problem) }
         let before = target.readState()
         if !target.prefersKeyboardInput, before != nil, target.replaceSelection(text) {

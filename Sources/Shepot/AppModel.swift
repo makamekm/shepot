@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import WhisperCore
 import OSLog
+import Combine
 
 enum RecordingPhase { case idle, authorizing, recording, processing, success, unverified, error }
 enum ProcessingStep { case speech, editing, insertion }
@@ -20,7 +21,7 @@ enum AppSection: String, CaseIterable {
 
 @MainActor
 final class AppModel: ObservableObject {
-    let settings = AppSettings()
+    let settings: AppSettings
     let history: HistoryStore
     let recorder = SpeechRecorder()
     let hotkey = HotkeyMonitor()
@@ -44,6 +45,13 @@ final class AppModel: ObservableObject {
     @Published var processingStep: ProcessingStep = .speech
     @Published var processingElapsed: TimeInterval = 0
     @Published var lastTimingSummary = ""
+    @Published var shortcutCaptureActive = false
+    @Published var shortcutCaptureHint = ""
+    @Published var shortcutRegistrationError = ""
+    private var capturedModifier: ShortcutModifier?
+    private var captureChordUsed = false
+    private var shortcutSubscription: AnyCancellable?
+    var onShortcutChange: ((ActivationShortcut) -> Void)?
     private var progressTimer: Timer?
     private var stepStartedAt = ProcessInfo.processInfo.systemUptime
     private var timings: [(String, TimeInterval)] = []
@@ -71,8 +79,15 @@ final class AppModel: ObservableObject {
                                : String(format: "%02d:%02d", seconds / 60, seconds % 60)
     }
 
-    init(history: HistoryStore? = nil) {
+    init(history: HistoryStore? = nil, settings: AppSettings? = nil) {
+        self.settings = settings ?? AppSettings()
         self.history = history ?? HistoryStore()
+        hotkey.onRegistrationError = { [weak self] message in self?.shortcutRegistrationError = message }
+        shortcutSubscription = self.settings.$activationShortcut.sink { [weak self] shortcut in
+            self?.hotkey.shortcut = shortcut
+            self?.objectWillChange.send()
+            self?.onShortcutChange?(shortcut)
+        }
         recorder.onCheckpoint = { [weak self] text in self?.checkpointRecording(text) }
         hotkey.isRecording = { [weak self] in self?.phase == .recording }
         hotkey.onStart = { [weak self] in self?.start() }
@@ -85,6 +100,37 @@ final class AppModel: ObservableObject {
             if self.phase == .processing,
                NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier { return }
             if self.isBusy || self.inputTestRunning { self.cancel() }
+        }
+    }
+    func beginShortcutCapture() {
+        guard !isBusy, !inputTestRunning else { return }
+        shortcutCaptureActive = true
+        shortcutCaptureHint = "Нажмите сочетание или F-клавишу. Один модификатор станет двойным нажатием. Esc — отмена."
+        capturedModifier = nil; captureChordUsed = false
+        hotkey.captureHandler = { [weak self] event in self?.captureShortcut(event) }
+    }
+    func cancelShortcutCapture() {
+        hotkey.captureHandler = nil; shortcutCaptureActive = false
+        capturedModifier = nil; captureChordUsed = false
+    }
+    private func captureShortcut(_ event: NSEvent) {
+        if event.type == .keyDown {
+            capturedModifier = nil; captureChordUsed = true
+            if event.keyCode == 53 { cancelShortcutCapture(); return }
+            guard !event.isARepeat else { return }
+            if let shortcut = ShortcutKeyboard.shortcut(for: event) {
+                settings.activationShortcut = shortcut
+                cancelShortcutCapture()
+                hotkey.suppressUntilRelease(of: event.keyCode)
+            } else { shortcutCaptureHint = "Добавьте Control, Option или Command либо выберите F1–F20. Esc — отмена." }
+        } else if event.type == .flagsChanged {
+            let flags = ShortcutModifiers(event.modifierFlags)
+            if flags.isEmpty {
+                if !captureChordUsed, let modifier = capturedModifier { settings.activationShortcut = .doubleTap(modifier); cancelShortcutCapture() }
+                capturedModifier = nil; captureChordUsed = false
+            } else if !captureChordUsed, let modifier = ShortcutModifier.allCases.first(where: { $0.flag == flags && $0.matches(keyCode: event.keyCode) }) {
+                capturedModifier = modifier
+            } else { capturedModifier = nil; captureChordUsed = true }
         }
     }
     func refreshPermissions() {
@@ -223,7 +269,7 @@ final class AppModel: ObservableObject {
         guard phase == .processing, processingStep == .editing, let pending = prepared else { return }
         let id = UUID(); generation = id
         work?.cancel()
-        logger.info("AI skipped by Control; draft retained")
+        logger.info("AI skipped by activation shortcut; draft retained")
         work = Task { @MainActor in
             await deliverPrepared(EditedDictation(text: pending.base, usedAI: false, notice: "Введено без AI по вашему запросу."), pending: pending, generation: id)
         }

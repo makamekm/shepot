@@ -16,7 +16,7 @@ struct SettingsView: View {
                 app.requestPermissions()
             })
             Divider()
-            permissionRow("Универсальный доступ", detail: "Двойной Control и прямой ввод текста в поле.", granted: app.accessibility, action: { TextInserter.requestAccessibility() })
+            permissionRow("Универсальный доступ", detail: "Глобальная клавиша активации и прямой ввод текста в поле.", granted: app.accessibility, action: { TextInserter.requestAccessibility() })
             HStack {
                 Text("Статус обновляется автоматически после выдачи доступа.").font(.system(size: 10)).foregroundStyle(Palette.muted)
                 Spacer()
@@ -38,7 +38,9 @@ struct SettingsView: View {
                 Button("Распознавание речи ↗") { openPrivacy("SpeechRecognition") }.buttonStyle(.plain)
             }.font(.system(size: 10)).foregroundStyle(Palette.accent)
         }
-        card("02", "Диктовка", "Дважды Control — начать. Один Control во время записи — закончить.") {
+        card("02", "Диктовка", settings.activationShortcut.instructions) {
+            ShortcutSettingsView(app: app, settings: settings)
+            Divider()
             HStack {
                 Label("Язык речи", systemImage: "globe")
                 Spacer()
@@ -63,7 +65,7 @@ struct SettingsView: View {
             Divider()
             Toggle("Распознавание только на устройстве", isOn: $settings.offlineOnly).toggleStyle(.switch).controlSize(.small)
             Text("По умолчанию используется локальная модель, если она доступна. При недоступности или сбое локального распознавателя используется повторная попытка, в том числе через интернет Apple. Строгий локальный режим запрещает этот переход.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
-            Text("Говорите до нажатия Control — общего лимита по времени нет. Новые фразы добавляются к предыдущим; распознавание автоматически продолжается частями. Esc — отменить.").font(.system(size: 10)).foregroundStyle(Palette.muted)
+            Text("Говорите до нажатия клавиши активации — общего лимита по времени нет. Новые фразы добавляются к предыдущим; распознавание автоматически продолжается частями. Esc — отменить.").font(.system(size: 10)).foregroundStyle(Palette.muted)
         }
         card("03", "Перефразирование", "Превращает устную речь в ясный, связный текст и сохраняет ваш смысл.") {
             Toggle("Перефразировать и исправлять текст", isOn: $settings.useAI).toggleStyle(.switch).controlSize(.small)
@@ -101,7 +103,7 @@ struct SettingsView: View {
             }
             Text("API оплачивается отдельно. Ключ хранится в Связке ключей macOS.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
             }
-            Text("На редактуру отправляется распознанный текст и словарь. Ожидание AI — до \(Int(settings.editorBackend.timeout)) секунд. Если AI недоступен, вводится текст с базовой пунктуацией. Во время редактуры Control вставляет без ожидания AI. Буфер обмена не используется.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
+            Text("На редактуру отправляется распознанный текст и словарь. Ожидание AI — до \(Int(settings.editorBackend.timeout)) секунд. Если AI недоступен, вводится текст с базовой пунктуацией. Во время редактуры \(settings.activationShortcut.stopLabel) вставляет без ожидания AI. Буфер обмена не используется.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
             Text("Без AI: базовая пунктуация, команды «новый абзац», «новая строка» и ваш словарь. Переформулирование и исправление грамматики доступны с AI.").font(.system(size: 10)).foregroundStyle(Palette.muted).lineSpacing(3)
         }.onAppear { app.checkCodex() }
         card("04", "Повседневные мелочи", "Шёпот остаётся в строке меню, когда вы закрываете окно.") {
@@ -116,7 +118,7 @@ struct SettingsView: View {
                 }
             if !launchError.isEmpty { Text(launchError).font(.system(size: 11)).foregroundStyle(Palette.muted) }
         }
-        HStack { BrandMark(size: 26); Text("Шёпот 0.2.7").font(.system(size: 11, weight: .medium)); Spacer(); Text("Меньше клавиш. Больше вас.").font(.system(size: 11)).foregroundStyle(Palette.muted) }
+        HStack { BrandMark(size: 26); Text("Шёпот \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.9")").font(.system(size: 11, weight: .medium)); Spacer(); Text("Меньше клавиш. Больше вас.").font(.system(size: 11)).foregroundStyle(Palette.muted) }
     }
     private func card<Content: View>(_ number: String, _ title: String, _ subtitle: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 15) {

@@ -74,8 +74,8 @@ struct RecordingHUD: View {
                     Spacer()
                     Text("Esc — отмена").font(.system(size: 11)).foregroundStyle(Palette.muted)
                     Button { app.finish() } label: {
-                        Label("Готово · Control", systemImage: "stop.fill")
-                    }.buttonStyle(PrimaryButton(compact: true)).help("Остановить запись одним нажатием Control")
+                        Label("Готово · \(app.settings.activationShortcut.stopLabel)", systemImage: "stop.fill")
+                    }.buttonStyle(PrimaryButton(compact: true)).help("Остановить запись: \(app.settings.activationShortcut.stopLabel)")
                 }
             } else if app.phase == .processing || app.phase == .authorizing {
                 HStack(spacing: 12) {
@@ -93,7 +93,7 @@ struct RecordingHUD: View {
                     HStack {
                         Text("Ожидание AI — до 12 с").font(.system(size: 11)).foregroundStyle(Palette.muted)
                         Spacer()
-                        Button { app.skipEditing() } label: { Text("Вставить без AI · Control") }.buttonStyle(PrimaryButton(compact: true))
+                        Button { app.skipEditing() } label: { Text("Вставить без AI · \(app.settings.activationShortcut.stopLabel)") }.buttonStyle(PrimaryButton(compact: true))
                     }
                 } else {
                     Text("× — отменить. Распознанный текст сохранится.").font(.system(size: 11)).foregroundStyle(Palette.muted)
@@ -146,12 +146,12 @@ struct InWindowRecordingView: View {
                 Spacer()
                 if app.phase == .recording {
                     Text(app.timeLabel).monospacedDigit().foregroundStyle(Palette.muted)
-                    Button("Готово · Control") { app.finish() }.buttonStyle(PrimaryButton(compact: true))
+                    Button("Готово · \(app.settings.activationShortcut.stopLabel)") { app.finish() }.buttonStyle(PrimaryButton(compact: true))
                 }
                 Button("Отменить") { app.cancel() }.buttonStyle(QuietButton())
             }
             LiveTranscript(text: app.phase == .recording || app.lastText.isEmpty ? recorder.transcript : app.lastText).frame(height: 150)
-            Text("Один Control — закончить запись. Esc — отменить.").font(.system(size: 11)).foregroundStyle(Palette.muted)
+            Text("\(app.settings.activationShortcut.stopLabel) — закончить запись. Esc — отменить.").font(.system(size: 11)).foregroundStyle(Palette.muted)
         }.padding(18).background(Palette.lavender.opacity(0.65), in: RoundedRectangle(cornerRadius: 15))
     }
 }

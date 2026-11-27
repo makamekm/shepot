@@ -32,7 +32,7 @@ struct KeyCap: View {
     var text: String = "⌃"
     var body: some View {
         Text(text).font(.system(size: 16, weight: .medium, design: .monospaced))
-            .frame(width: 34, height: 31)
+            .frame(minWidth: 34).padding(.horizontal, text.count > 2 ? 8 : 0).frame(height: 31)
             .background(.white.opacity(0.85), in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).stroke(Palette.line, lineWidth: 1))
             .shadow(color: .black.opacity(0.07), radius: 0, y: 2)

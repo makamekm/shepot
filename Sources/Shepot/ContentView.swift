@@ -52,8 +52,8 @@ struct ContentView: View {
             Spacer(minLength: 30)
             VStack(alignment: .leading, spacing: 10) {
                 HStack { Image(systemName: "command"); Text("Всегда под рукой").fontWeight(.medium) }.font(.system(size: 12))
-                Text("Дважды Control — начать.\nОдин Control — закончить.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(4)
-                HStack(spacing: 5) { KeyCap(); KeyCap(); Spacer(); Text("× 2").font(.system(size: 11)).foregroundStyle(Palette.muted) }.padding(.top, 3)
+                Text("\(settings.activationShortcut.startHint).\n\(settings.activationShortcut.stopLabel) — закончить.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(4)
+                HStack(spacing: 5) { KeyCap(text: settings.activationShortcut.keyLabel); if settings.activationShortcut.isDoubleTap { KeyCap(text: settings.activationShortcut.keyLabel) }; Spacer() }.padding(.top, 3)
             }.padding(15).background(Palette.background, in: RoundedRectangle(cornerRadius: 13))
             HStack(spacing: 7) {
                 Circle().fill(app.accessibility ? Palette.green : .orange).frame(width: 6, height: 6)
@@ -82,7 +82,7 @@ struct HomeView: View {
                 Image(systemName: "hand.raised").font(.system(size: 20)).foregroundStyle(Palette.accent)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Один раз настроить — и можно говорить").font(.system(size: 12, weight: .semibold))
-                    Text("Микрофон, распознавание речи и универсальный доступ для ⌃⌃.").font(.system(size: 11)).foregroundStyle(Palette.muted)
+                    Text("Микрофон, распознавание речи и универсальный доступ для клавиши активации.").font(.system(size: 11)).foregroundStyle(Palette.muted)
                 }
                 Spacer()
                 Button("Настроить") { app.section = .settings }.buttonStyle(QuietButton())
@@ -133,7 +133,7 @@ struct HomeView: View {
                 Image(systemName: "text.bubble").font(.system(size: 22)).foregroundStyle(Palette.muted.opacity(0.6))
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Здесь будет ваша первая мысль").font(.system(size: 12, weight: .medium))
-                    Text("Нажмите Control дважды и расскажите что-нибудь.").font(.system(size: 11)).foregroundStyle(Palette.muted)
+                    Text("\(settings.activationShortcut.startHint) диктовку. Расскажите что-нибудь.").font(.system(size: 11)).foregroundStyle(Palette.muted)
                 }
                 Spacer()
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading).overlay(RoundedRectangle(cornerRadius: 12).stroke(Palette.line, style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
@@ -147,8 +147,8 @@ struct HomeView: View {
                 Text("Шёпот запишет речь, а AI уберёт лишнее,\nрасставит знаки и сохранит ваш смысл.").font(.system(size: 12)).foregroundStyle(Palette.muted).lineSpacing(5)
                 HStack(spacing: 13) {
                     Button { app.toggle() } label: { Label(app.phase == .recording ? "Завершить" : app.isBusy ? "Обрабатываем…" : "Начать диктовку", systemImage: app.phase == .recording ? "stop.fill" : "mic.fill") }.buttonStyle(PrimaryButton()).disabled(app.isBusy && app.phase != .recording)
-                    HStack(spacing: 4) { KeyCap(); if app.phase != .recording { KeyCap() } }
-                        .help(app.phase == .recording ? "Один Control — закончить запись" : "Дважды нажмите и отпустите Control")
+                    HStack(spacing: 4) { KeyCap(text: settings.activationShortcut.keyLabel); if app.phase != .recording && settings.activationShortcut.isDoubleTap { KeyCap(text: settings.activationShortcut.keyLabel) } }
+                        .help(app.phase == .recording ? "\(settings.activationShortcut.stopLabel) — закончить запись" : settings.activationShortcut.startHint)
                 }.padding(.top, 4)
             }
             Spacer(minLength: 4)

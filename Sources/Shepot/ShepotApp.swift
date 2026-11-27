@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import WhisperCore
 
 @main
 enum ShepotApp {
@@ -33,9 +34,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private var panel: FloatingPanel!
     private var status: NSStatusItem!
+    private var shortcutMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
+        model.onShortcutChange = { [weak self] shortcut in self?.shortcutMenuItem?.title = "Шёпот · \(shortcut.instructions)" }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1130, height: 870), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Шёпот"
         window.titleVisibility = .hidden
@@ -85,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         status.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Шёпот — голосовой ввод")
         let menu = NSMenu()
-        menu.addItem(withTitle: "Шёпот · ⌃⌃ начать · ⌃ закончить", action: nil, keyEquivalent: "")
+        shortcutMenuItem = menu.addItem(withTitle: "Шёпот · \(model.settings.activationShortcut.instructions)", action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Начать / завершить диктовку", action: #selector(toggleRecording), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Открыть Шёпот", action: #selector(showWindow), keyEquivalent: "").target = self

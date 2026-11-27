@@ -18,6 +18,7 @@ struct Dictation: Codable, Identifiable {
 @MainActor
 final class AppSettings: ObservableObject {
     @Published var language: String { didSet { save() } }
+    @Published var activationShortcut: ActivationShortcut { didSet { save() } }
     @Published var style: WritingStyle { didSet { save() } }
     @Published var useAI: Bool { didSet { save() } }
     @Published var model: String { didSet { save() } }
@@ -27,10 +28,13 @@ final class AppSettings: ObservableObject {
     @Published var offlineOnly: Bool { didSet { save() } }
     @Published var dictionary: [DictionaryEntry] { didSet { save() } }
     @Published var hasAPIKey: Bool
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
 
-    init() {
-        let d = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let d = defaults
+        let shortcut = d.data(forKey: "activationShortcut").flatMap { try? JSONDecoder().decode(ActivationShortcut.self, from: $0) }
+        activationShortcut = shortcut?.isValid == true ? shortcut! : .default
         language = d.string(forKey: "language") ?? "ru-RU"
         style = WritingStyle(rawValue: d.string(forKey: "style") ?? "") ?? .clean
         useAI = d.object(forKey: "useAI") as? Bool ?? true
@@ -50,6 +54,7 @@ final class AppSettings: ObservableObject {
     }
 
     private func save() {
+        defaults.set(try? JSONEncoder().encode(activationShortcut), forKey: "activationShortcut")
         defaults.set(language, forKey: "language")
         defaults.set(style.rawValue, forKey: "style")
         defaults.set(useAI, forKey: "useAI")
