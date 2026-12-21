@@ -34,6 +34,9 @@ final class AppModel: ObservableObject {
     @Published var accessibility = TextInserter.accessibilityGranted
     @Published var microphone = SpeechRecorder.microphoneGranted
     @Published var speechPermission = SpeechRecorder.speechGranted
+    var recordingAccessGranted: Bool {
+        microphone && (!settings.language.usesAppleSpeech || speechPermission)
+    }
     @Published var editorInput = ""
     @Published var editorOutput = ""
     @Published var editorBusy = false
@@ -174,10 +177,13 @@ final class AppModel: ObservableObject {
         showHUD?()
         work = Task { @MainActor in
             do {
-                try await SpeechRecorder.authorize()
+                let language = settings.language
+                try await SpeechRecorder.authorize(for: language)
                 guard generation == id, !Task.isCancelled else { return }
                 refreshPermissions()
-                try recorder.start(language: settings.language, offlineOnly: settings.offlineOnly, hints: settings.dictionary.map(\.written))
+                if !language.usesAppleSpeech { message = "Подключаем GigaAM v4…" }
+                try await recorder.start(language: language, offlineOnly: settings.offlineOnly, hints: settings.dictionary.map(\.written))
+                guard generation == id, !Task.isCancelled else { return }
                 phase = .recording; startedAt = Date(); message = "Говорите, я записываю"
                 timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
                     Task { @MainActor in
@@ -193,7 +199,8 @@ final class AppModel: ObservableObject {
         }
     }
     private func checkpointRecording(_ text: String) {
-        guard phase == .recording, settings.saveHistory, !text.isEmpty else { return }
+        guard phase == .recording || (phase == .processing && processingStep == .speech),
+              settings.saveHistory, !text.isEmpty else { return }
         let entry = Dictation(id: recordingHistoryID ?? UUID(), date: startedAt, original: text,
                              text: TextProcessing.clean(text, style: settings.style), style: settings.style,
                              duration: Date().timeIntervalSince(startedAt), app: target?.appName ?? "Шёпот", usedAI: false)
@@ -216,7 +223,18 @@ final class AppModel: ObservableObject {
         beginStep(.speech, message: "Завершаю распознавание…")
         lastText = TextProcessing.clean(recorder.transcript, style: style)
         work = Task { @MainActor in
-            let raw = await recorder.finish().trimmingCharacters(in: .whitespacesAndNewlines)
+            let raw: String
+            do {
+                raw = try await recorder.finish().trimmingCharacters(in: .whitespacesAndNewlines)
+            } catch {
+                guard generation == id, !Task.isCancelled else { return }
+                let draft = recorder.transcript
+                lastText = TextProcessing.clean(TextProcessing.applyDictionary(draft, entries: dictionary), style: style)
+                checkpointRecording(draft)
+                recorder.cancel()
+                stopProgress(); phase = .error; message = error.localizedDescription
+                return
+            }
             guard generation == id, !Task.isCancelled else { return }
             let speechFailure = recorder.failureMessage
             recorder.cancel()
@@ -388,7 +406,7 @@ final class AppModel: ObservableObject {
     }
     func requestPermissions() {
         Task { @MainActor in
-            do { try await SpeechRecorder.authorize() }
+            do { try await SpeechRecorder.authorize(for: settings.language) }
             catch { message = error.localizedDescription }
             refreshPermissions()
         }

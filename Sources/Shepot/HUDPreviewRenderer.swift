@@ -11,13 +11,12 @@ enum HUDPreviewRenderer {
         model.phase = .recording
         model.elapsed = 24
         model.recorder.level = 0.7
-        model.recorder.isOnDevice = true
         let scenarios = [
             ("recording-short", "Привет! Давай встретимся завтра в три часа и обсудим новый проект."),
             ("recording-long", String(repeating: "Я надиктовываю длинную мысль, чтобы проверить прокрутку и видимость текста. ", count: 12) + "Последние слова должны быть хорошо видны."),
             ("recording-hour", (0..<1000).map { "Часть \($0): предыдущие слова сохраняются, а следующие добавляются к длинному разговору. " }.joined() + "Самый конец часовой записи: весь предыдущий текст доступен при прокрутке."),
             ("processing-editing", "Это уже распознанный текст. Пока Luna его редактирует, я могу вставить его без AI одним нажатием Control."),
-            ("recording-recovery", "Уже распознанные слова сохраняются, даже если служба Apple временно прервала соединение.")
+            ("recording-recovery", "Уже распознанные слова сохраняются, пока приложение повторно обрабатывает последнюю фразу.")
         ]
         for (name, text) in scenarios {
             model.recorder.transcript = text
@@ -27,7 +26,7 @@ enum HUDPreviewRenderer {
             model.processingElapsed = 4.3
             model.lastText = text
             model.message = "Codex Luna редактирует текст…"
-            model.recorder.status = name == "recording-recovery" ? "Восстанавливаю распознавание. Продолжайте говорить…" : ""
+            model.recorder.status = name == "recording-recovery" ? "Повторяю распознавание GigaAM v4…" : ""
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: RecordingHUD.panelSize), styleMask: [.borderless], backing: .buffered, defer: false)
             let host = NSHostingView(rootView: RecordingHUD(app: model, recorder: model.recorder))
             host.sizingOptions = []

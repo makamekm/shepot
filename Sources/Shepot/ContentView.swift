@@ -77,12 +77,14 @@ struct HomeView: View {
         }
         if app.isBusy { InWindowRecordingView(app: app, recorder: app.recorder) }
         hero
-        if !app.accessibility || !app.microphone || !app.speechPermission {
+        if !app.accessibility || !app.recordingAccessGranted {
             HStack(spacing: 13) {
                 Image(systemName: "hand.raised").font(.system(size: 20)).foregroundStyle(Palette.accent)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Один раз настроить — и можно говорить").font(.system(size: 12, weight: .semibold))
-                    Text("Микрофон, распознавание речи и универсальный доступ для клавиши активации.").font(.system(size: 11)).foregroundStyle(Palette.muted)
+                    Text(settings.language.usesAppleSpeech
+                         ? "Микрофон, распознавание речи и универсальный доступ для клавиши активации."
+                         : "Микрофон для диктовки и универсальный доступ для клавиши активации.").font(.system(size: 11)).foregroundStyle(Palette.muted)
                 }
                 Spacer()
                 Button("Настроить") { app.section = .settings }.buttonStyle(QuietButton())

@@ -11,8 +11,8 @@ struct SettingsView: View {
     var body: some View {
         SectionHeading(eyebrow: "Всё под вашим контролем", title: "Пусть будет удобно", subtitle: "Несколько настроек — и Шёпот работает так, как нужно вам.")
         card("01", "Доступ к macOS", "Нужен для записи и вставки текста в другие приложения.") {
-            permissionRow("Микрофон и распознавание речи", detail: "Аудио не сохраняется в файлы.", granted: app.microphone && app.speechPermission, action: {
-                if app.microphone && app.speechPermission { return }
+            permissionRow(settings.language.usesAppleSpeech ? "Микрофон и распознавание речи" : "Микрофон",
+                          detail: "Аудио не сохраняется в файлы.", granted: app.recordingAccessGranted, action: {
                 app.requestPermissions()
             })
             Divider()
@@ -35,7 +35,9 @@ struct SettingsView: View {
             }
             HStack(spacing: 15) {
                 Button("Настройки микрофона ↗") { openPrivacy("Microphone") }.buttonStyle(.plain)
-                Button("Распознавание речи ↗") { openPrivacy("SpeechRecognition") }.buttonStyle(.plain)
+                if settings.language.usesAppleSpeech {
+                    Button("Распознавание речи ↗") { openPrivacy("SpeechRecognition") }.buttonStyle(.plain)
+                }
             }.font(.system(size: 10)).foregroundStyle(Palette.accent)
         }
         card("02", "Диктовка", settings.activationShortcut.instructions) {
@@ -45,13 +47,18 @@ struct SettingsView: View {
                 Label("Язык речи", systemImage: "globe")
                 Spacer()
                 Picker("Язык речи", selection: $settings.language) {
-                    Text("Русский").tag("ru-RU")
-                    Text("English (US)").tag("en-US")
-                    Text("English (UK)").tag("en-GB")
-                    Text("Deutsch").tag("de-DE")
-                    Text("Español").tag("es-ES")
-                    Text("Français").tag("fr-FR")
-                }.labelsHidden().frame(width: 175)
+                    Text("Русский и английский").tag(SpeechLanguage.russianEnglish)
+                    Text("Deutsch").tag(SpeechLanguage.german)
+                    Text("Español").tag(SpeechLanguage.spanish)
+                    Text("Français").tag(SpeechLanguage.french)
+                }.labelsHidden().frame(width: 210).disabled(app.isBusy)
+            }
+            if settings.language.usesAppleSpeech {
+                Toggle("Apple Speech только на устройстве", isOn: $settings.offlineOnly).toggleStyle(.switch).controlSize(.small)
+                Text("Если локальная модель недоступна или прервала работу, Apple Speech может отправить аудио в Apple. Включите этот режим, чтобы запретить передачу.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
+            } else {
+                Label("GigaAM v4 · На устройстве", systemImage: "waveform").font(.system(size: 12, weight: .medium))
+                Text("Модель распознаёт русский и английский без переключения языка. Аудио остаётся на Mac. Для полностью автономной работы отключите перефразирование.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
             }
             Divider()
             Label("Текст вводится прямо в выбранное поле", systemImage: "text.cursor").font(.system(size: 12, weight: .medium))
@@ -63,8 +70,6 @@ struct SettingsView: View {
             }
             if !app.inputTestStatus.isEmpty { Text(app.inputTestStatus).font(.system(size: 11)).foregroundStyle(Palette.accent).textSelection(.enabled) }
             Divider()
-            Toggle("Распознавание только на устройстве", isOn: $settings.offlineOnly).toggleStyle(.switch).controlSize(.small)
-            Text("По умолчанию используется локальная модель, если она доступна. При недоступности или сбое локального распознавателя используется повторная попытка, в том числе через интернет Apple. Строгий локальный режим запрещает этот переход.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
             Text("Говорите до нажатия клавиши активации — общего лимита по времени нет. Новые фразы добавляются к предыдущим; распознавание автоматически продолжается частями. Esc — отменить.").font(.system(size: 10)).foregroundStyle(Palette.muted)
         }
         card("03", "Перефразирование", "Превращает устную речь в ясный, связный текст и сохраняет ваш смысл.") {
@@ -118,7 +123,7 @@ struct SettingsView: View {
                 }
             if !launchError.isEmpty { Text(launchError).font(.system(size: 11)).foregroundStyle(Palette.muted) }
         }
-        HStack { BrandMark(size: 26); Text("Шёпот \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.9")").font(.system(size: 11, weight: .medium)); Spacer(); Text("Меньше клавиш. Больше вас.").font(.system(size: 11)).foregroundStyle(Palette.muted) }
+        HStack { BrandMark(size: 26); Text("Шёпот \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0")").font(.system(size: 11, weight: .medium)); Spacer(); Text("Меньше клавиш. Больше вас.").font(.system(size: 11)).foregroundStyle(Palette.muted) }
     }
     private func card<Content: View>(_ number: String, _ title: String, _ subtitle: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 15) {

@@ -7,11 +7,14 @@ import OSLog
 final class SpeechRecorder: ObservableObject {
     @Published var transcript = ""
     @Published var level: Double = 0
-    @Published var isOnDevice = false
+    @Published private(set) var isOnDevice = false
     @Published var status = ""
     var onCheckpoint: ((String) -> Void)?
     private var engine = AVAudioEngine()
     private var feed = SpeechAudioFeed()
+    private let gigaAM = GigaAMRecognizer()
+    private var localSession: GigaAMSession?
+    private var previewTask: Task<Void, Never>?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var recognizer: SFSpeechRecognizer?
@@ -34,6 +37,10 @@ final class SpeechRecorder: ObservableObject {
 
     static var microphoneGranted: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
     static var speechGranted: Bool { SFSpeechRecognizer.authorizationStatus() == .authorized }
+    var recognitionLabel: String {
+        if recognizer == nil { return "GigaAM v4 · На устройстве" }
+        return isOnDevice ? "На устройстве" : "Apple Speech"
+    }
     var failureMessage: String {
         if let lastFailure, lastFailure.code != 1110 {
             return "Служба распознавания Apple прервалась (\(lastFailure.code)). Не удалось получить текст после повторной попытки. Попробуйте ещё раз."
@@ -41,13 +48,13 @@ final class SpeechRecorder: ObservableObject {
         return "Не удалось разобрать речь. Дождитесь индикатора записи и проверьте уровень микрофона."
     }
 
-    static func authorize() async throws {
+    static func authorize(for language: SpeechLanguage) async throws {
         if !microphoneGranted {
             let mic = await AVCaptureDevice.requestAccess(for: .audio)
             guard mic else { throw AppError.message("Разрешите микрофон в Системных настройках → Конфиденциальность и безопасность → Микрофон.") }
         }
         try Task.checkCancellation()
-        if !speechGranted {
+        if language.usesAppleSpeech && !speechGranted {
             let status = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
             }
@@ -56,31 +63,47 @@ final class SpeechRecorder: ObservableObject {
         try Task.checkCancellation()
     }
 
-    func start(language: String, offlineOnly: Bool, hints: [String]) throws {
+    func start(language: SpeechLanguage, offlineOnly: Bool, hints: [String]) async throws {
         cancel()
         transcript = ""; words = SpeechTranscript(); level = 0; status = ""
         finishing = false; recoveries = 0; lastFailure = nil
         self.offlineOnly = offlineOnly
         self.hints = Array(hints.prefix(100))
-        guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)), recognizer.isAvailable else {
-            throw AppError.message("Распознавание этого языка сейчас недоступно. Проверьте подключение и язык в настройках.")
+        if language.usesAppleSpeech {
+            guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language.rawValue)), recognizer.isAvailable else {
+                throw AppError.message("Распознавание этого языка сейчас недоступно. Проверьте подключение и язык в настройках.")
+            }
+            guard !offlineOnly || recognizer.supportsOnDeviceRecognition else {
+                throw AppError.message("Для этого языка локальное распознавание недоступно. Отключите «Apple Speech только на устройстве» или выберите другой язык.")
+            }
+            self.recognizer = recognizer
+        } else {
+            try await gigaAM.prepare()
+            try Task.checkCancellation()
         }
-        guard !offlineOnly || recognizer.supportsOnDeviceRecognition else {
-            throw AppError.message("Для этого языка локальное распознавание недоступно. Отключите «Только на устройстве» или выберите другой язык.")
-        }
-        self.recognizer = recognizer
         // Reusing an engine after a device/service interruption can retain a stale format.
         engine = AVAudioEngine(); feed = SpeechAudioFeed()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw AppError.message("Микрофон не найден. Подключите устройство ввода.") }
-        beginRecognition(replay: false, local: recognizer.supportsOnDeviceRecognition)
+        if let recognizer {
+            beginRecognition(replay: false, local: recognizer.supportsOnDeviceRecognition)
+        } else {
+            isOnDevice = true
+            localSession = GigaAMSession(sampleRate: Int(format.sampleRate)) { [gigaAM] samples, rate in
+                try await gigaAM.transcribe(samples, sampleRate: rate)
+            }
+        }
         let id = sessionID, audioFeed = feed
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             audioFeed.append(buffer)
             guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             var total: Float = 0
-            for i in 0..<Int(buffer.frameLength) { total += channel[i] * channel[i] }
+            let stride = buffer.stride
+            for i in 0..<Int(buffer.frameLength) {
+                let sample = channel[i * stride]
+                total += sample * sample
+            }
             let rms = sqrt(total / Float(buffer.frameLength))
             let normalized = min(1, max(0, (Double(20 * log10(max(rms, 0.00001))) + 55) / 45))
             Task { @MainActor [weak self] in
@@ -92,17 +115,46 @@ final class SpeechRecorder: ObservableObject {
         engine.prepare()
         do { try engine.start() }
         catch { cancel(); throw AppError.message("Не удалось запустить микрофон: \(error.localizedDescription)") }
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: localSession == nil ? 0.25 : 0.9, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.finishing, !self.rotating else { return }
-                if SpeechWindowPolicy.shouldRotate(bufferedDuration: self.feed.bufferedDuration,
-                                                   requestAge: ProcessInfo.processInfo.systemUptime - self.requestStartedAt) {
+                guard let self, self.sessionID == id, !self.finishing, !self.rotating else { return }
+                if let session = self.localSession {
+                    self.refreshPreview(session, id: id)
+                } else if SpeechWindowPolicy.shouldRotate(bufferedDuration: self.feed.bufferedDuration,
+                                                          requestAge: ProcessInfo.processInfo.systemUptime - self.requestStartedAt) {
                     self.rotateSegment()
                 }
             }
         }
         windowTimer = timer; RunLoop.main.add(timer, forMode: .common)
     }
+
+    private func refreshPreview(_ session: GigaAMSession, id: UUID) {
+        guard previewTask == nil, feed.bufferedDuration > 0 else { return }
+        previewTask = Task { @MainActor [weak self] in
+            guard let self, self.sessionID == id else { return }
+            do {
+                // Retry a failed window in place. New audio stays in the bounded
+                // feed until the decoder catches up.
+                let audio = self.recoveries == 0 ? self.feed.drainMono() : []
+                try await session.update(audio, final: false, checkpoint: self.commitLocalWindow)
+                self.transcript = session.text
+                self.recoveries = 0
+                self.status = ""
+            } catch {
+                guard self.sessionID == id else { return }
+                self.recoveries += 1
+                self.status = "Повторяю распознавание GigaAM v4…"
+            }
+            self.previewTask = nil
+        }
+    }
+
+    private func commitLocalWindow(_ text: String) {
+        transcript = text
+        onCheckpoint?(text)
+    }
+
     private var hints: [String] = []
     private func beginRecognition(replay: Bool, local: Bool) {
         guard let recognizer else { return }
@@ -199,12 +251,22 @@ final class SpeechRecorder: ObservableObject {
         }
     }
 
-    func finish() async -> String {
+    func finish() async throws -> String {
         let id = sessionID
         finishing = true
         recoveryTask?.cancel(); recoveryTask = nil
         windowTimer?.invalidate(); windowTimer = nil
         stopEngine()
+        if let localSession {
+            // Let the pending preview commit its window, then include every sample
+            // captured during inference, even for a stop before the first tick.
+            await previewTask?.value
+            try Task.checkCancellation()
+            guard sessionID == id else { throw CancellationError() }
+            try await localSession.update(feed.drainMono(), final: true, checkpoint: commitLocalWindow)
+            transcript = localSession.text
+            return transcript
+        }
         let handover = rotationTask
         if let handover { await handover.value }
         guard sessionID == id, !Task.isCancelled else { return "" }
@@ -231,6 +293,7 @@ final class SpeechRecorder: ObservableObject {
     }
     func cancel() {
         sessionID = UUID(); recognitionID = UUID(); finishing = true
+        previewTask?.cancel(); previewTask = nil; localSession = nil
         windowTimer?.invalidate(); windowTimer = nil
         rotationTask?.cancel(); rotationTask = nil; rotating = false
         recoveryTask?.cancel(); recoveryTask = nil

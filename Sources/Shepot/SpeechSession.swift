@@ -1,6 +1,17 @@
 import AVFoundation
 import Speech
 
+enum SpeechLanguage: String {
+    case russianEnglish = "ru-RU", german = "de-DE", spanish = "es-ES", french = "fr-FR"
+
+    // Both previous English locales now use the same bilingual model as Russian.
+    init(saved: String?) {
+        self = saved.flatMap(Self.init(rawValue:)) ?? .russianEnglish
+    }
+
+    var usesAppleSpeech: Bool { self != .russianEnglish }
+}
+
 enum SpeechWindowPolicy {
     static let duration: TimeInterval = 40
     static let overlap: TimeInterval = 3
@@ -29,24 +40,30 @@ enum TranscriptText {
         let oldKeys = Set(old.map(key)), newKeys = Set(new.map(key))
         return oldKeys.intersection(newKeys).count * 100 < min(oldKeys.count, newKeys.count) * 45
     }
-    static func appending(_ next: String, to previous: String, audioOverlap: Bool) -> String {
+    static func appending(_ next: String, to previous: String, audioOverlap: Bool, allowClippedEdges: Bool = false) -> String {
         guard !previous.isEmpty else { return next }
         guard !next.isEmpty else { return previous }
-        var addition = next
         if audioOverlap {
             let tail = previous.suffix(4096).split(whereSeparator: \.isWhitespace).suffix(32)
             let head = next.split(whereSeparator: \.isWhitespace)
-            let count = min(tail.count, head.count)
-            if count > 0 {
-                for size in stride(from: count, through: 1, by: -1) {
-                    if zip(tail.suffix(size), head.prefix(size)).allSatisfy({ key($0.0) == key($0.1) }) {
-                        addition = head.count == size ? "" : String(next[head[size].startIndex...])
-                        break
-                    }
+            let old = tail.map(key), new = head.prefix(32).map(key)
+            for size in stride(from: min(old.count, new.count), through: 1, by: -1) {
+                let end = old.suffix(size), start = new.prefix(size)
+                if end.elementsEqual(start) {
+                    return head.count == size ? previous : previous + " " + next[head[size].startIndex...]
+                }
+                // A fixed CTC cut can clip the first word of the new window
+                // and the last of the old one. Keep the intact sides.
+                if allowClippedEdges, size >= 2,
+                   let first = start.first, let last = end.last, !first.isEmpty, !last.isEmpty,
+                   let oldFirst = end.first, let newLast = start.last, let clipped = tail.last,
+                   oldFirst.hasSuffix(first), newLast.hasPrefix(last),
+                   end.dropFirst().dropLast().elementsEqual(start.dropFirst().dropLast()) {
+                    return String(previous[..<clipped.startIndex]) + next[head[size - 1].startIndex...]
                 }
             }
         }
-        return addition.isEmpty ? previous : previous + " " + addition
+        return previous + " " + next
     }
 }
 
@@ -126,6 +143,27 @@ final class SpeechAudioFeed: @unchecked Sendable {
             }
             request?.append(copy)
         }
+    }
+    /// Drain new microphone samples in capture order. Copy outside the queue so
+    /// the tap can keep filling the next batch during GigaAM inference.
+    func drainMono() -> [Float] {
+        let batch = queue.sync {
+            let batch = buffers
+            buffers = []
+            duration = 0
+            return batch
+        }
+        var samples: [Float] = []
+        samples.reserveCapacity(batch.reduce(0) { $0 + Int($1.frameLength) })
+        for buffer in batch {
+            guard let channel = buffer.floatChannelData?[0] else { continue }
+            if buffer.stride == 1 {
+                samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+            } else {
+                for i in 0..<Int(buffer.frameLength) { samples.append(channel[i * buffer.stride]) }
+            }
+        }
+        return samples
     }
     func attach(_ request: SFSpeechAudioBufferRecognitionRequest, replay: Bool) {
         queue.sync {

@@ -70,7 +70,7 @@ struct RecordingHUD: View {
                 }
                 LiveTranscript(text: recorder.transcript).frame(maxHeight: .infinity)
                 HStack(spacing: 12) {
-                    Tag(text: recorder.isOnDevice ? "На устройстве" : "Apple Speech", color: Palette.green)
+                    Tag(text: recorder.recognitionLabel, color: Palette.green)
                     Spacer()
                     Text("Esc — отмена").font(.system(size: 11)).foregroundStyle(Palette.muted)
                     Button { app.finish() } label: {

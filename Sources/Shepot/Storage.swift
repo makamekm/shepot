@@ -17,7 +17,7 @@ struct Dictation: Codable, Identifiable {
 
 @MainActor
 final class AppSettings: ObservableObject {
-    @Published var language: String { didSet { save() } }
+    @Published var language: SpeechLanguage { didSet { save() } }
     @Published var activationShortcut: ActivationShortcut { didSet { save() } }
     @Published var style: WritingStyle { didSet { save() } }
     @Published var useAI: Bool { didSet { save() } }
@@ -35,7 +35,7 @@ final class AppSettings: ObservableObject {
         let d = defaults
         let shortcut = d.data(forKey: "activationShortcut").flatMap { try? JSONDecoder().decode(ActivationShortcut.self, from: $0) }
         activationShortcut = shortcut?.isValid == true ? shortcut! : .default
-        language = d.string(forKey: "language") ?? "ru-RU"
+        language = SpeechLanguage(saved: d.string(forKey: "language"))
         style = WritingStyle(rawValue: d.string(forKey: "style") ?? "") ?? .clean
         useAI = d.object(forKey: "useAI") as? Bool ?? true
         model = d.string(forKey: "model") ?? AIEditor.defaultModel
@@ -55,7 +55,7 @@ final class AppSettings: ObservableObject {
 
     private func save() {
         defaults.set(try? JSONEncoder().encode(activationShortcut), forKey: "activationShortcut")
-        defaults.set(language, forKey: "language")
+        defaults.set(language.rawValue, forKey: "language")
         defaults.set(style.rawValue, forKey: "style")
         defaults.set(useAI, forKey: "useAI")
         defaults.set(model, forKey: "model")
