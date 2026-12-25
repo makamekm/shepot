@@ -9,7 +9,7 @@ private final class TestTextTarget: TextInputTarget {
     var problem: String?
     var acceptsSelection = true
     var throwsOnTyping = false
-    var prefersKeyboardInput = false
+    var insertionMethod: InsertionMethod = .selectionOrKeyboard
     var ignoreReplacement = false
     var ignoreTyping = false
     var observable = true
@@ -39,6 +39,72 @@ private final class TestTextTarget: TextInputTarget {
 }
 
 final class TextInserterTests: XCTestCase {
+    func testTargetedPermissionLookupOnNewMacOS() {
+        if #available(macOS 27.3, *) {
+            XCTAssertTrue(AppControlAccess.supportsTargetChecks)
+            XCTAssertTrue(AppControlAccess.settingsName.contains("Обход защиты"))
+            // Read-only permission checks. Tests do not require a grant.
+            if AppControlAccess.canControl(nil) {
+                XCTAssertTrue(AppControlAccess.canControl("com.apple.TextEdit"))
+            }
+        } else {
+            XCTAssertFalse(AppControlAccess.supportsTargetChecks)
+        }
+    }
+
+    @MainActor func testExplicitCopyWritesUnicodeToOnlyTheRequestedPasteboard() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let before = NSPasteboard.general.changeCount
+        let phrase = "Привет 👋\nВторая строка"
+        XCTAssertTrue(TextInserter.copy(phrase, to: board))
+        XCTAssertEqual(board.string(forType: .string), phrase)
+        XCTAssertFalse(TextInserter.copy("", to: board))
+        XCTAssertEqual(board.string(forType: .string), phrase)
+        XCTAssertEqual(NSPasteboard.general.changeCount, before)
+    }
+
+    @MainActor func testPerAppAccessCanInsertWithNoKeyboardEventsOrClipboard() async {
+        let target = TestTextTarget()
+        target.insertionMethod = .selectionOnly
+        let before = NSPasteboard.general.changeCount
+        let result = await TextInserter().deliver("Фраза", to: target, modifiersDown: { false })
+        XCTAssertTrue(result.inserted)
+        XCTAssertEqual(target.replacements, ["Фраза"])
+        XCTAssertTrue(target.typed.isEmpty)
+        XCTAssertEqual(NSPasteboard.general.changeCount, before)
+    }
+
+    @MainActor func testRestrictedInputRequiresReadableSelectionAndConfirmedChange() async {
+        let target = TestTextTarget()
+        target.insertionMethod = .selectionOnly
+        let before = NSPasteboard.general.changeCount
+        target.state.selection = nil
+        let unknown = await TextInserter().deliver("Фраза", to: target, modifiersDown: { false })
+        XCTAssertEqual(unknown.outcome, .failed)
+        XCTAssertTrue(target.replacements.isEmpty)
+        target.state.selection = NSRange(location: 0, length: 0)
+        target.ignoreReplacement = true
+        let ignored = await TextInserter().deliver("Фраза", to: target, modifiersDown: { false })
+        XCTAssertEqual(ignored.outcome, .failed)
+        XCTAssertTrue(ignored.message.contains("Копировать"))
+        XCTAssertEqual(target.replacements.count, 1)
+        XCTAssertTrue(target.typed.isEmpty)
+        XCTAssertEqual(NSPasteboard.general.changeCount, before)
+    }
+
+    @MainActor func testDeniedTargetOffersCopyWithoutAutomaticallyChangingClipboard() async {
+        let target = TestTextTarget()
+        target.problem = AppControlAccess.deniedMessage(for: "TextEdit")
+        let before = NSPasteboard.general.changeCount
+        let result = await TextInserter().deliver("Фраза", to: target, modifiersDown: { false })
+        XCTAssertFalse(result.shouldDismissHUD)
+        XCTAssertTrue(result.message.contains("TextEdit"))
+        XCTAssertTrue(result.message.contains("⌘V"))
+        XCTAssertTrue(target.typed.isEmpty && target.replacements.isEmpty)
+        XCTAssertEqual(NSPasteboard.general.changeCount, before)
+    }
+
     func testReadbackAcceptsEditorWhitespaceAndUnicodeNormalization() {
         let before = TextInputState(value: "", selection: NSRange(location: 0, length: 0))
         let actual = TextInputState(value: "\nКофе\u{00A0}и\u{202F}cafe\u{0301}.\n", selection: nil)
@@ -47,7 +113,7 @@ final class TextInserterTests: XCTestCase {
     }
     @MainActor func testChangedFieldDoesNotTriggerMismatchErrorOrAnotherInsertion() async {
         let target = TestTextTarget()
-        target.prefersKeyboardInput = true; target.valueAfterTyping = "Текст, изменённый редактором."
+        target.insertionMethod = .keyboard; target.valueAfterTyping = "Текст, изменённый редактором."
         let result = await TextInserter().deliver("Исходный текст.", to: target, modifiersDown: { false })
         XCTAssertEqual(result.outcome, .sentUnverified)
         XCTAssertTrue(result.shouldDismissHUD)
@@ -78,7 +144,7 @@ final class TextInserterTests: XCTestCase {
     }
     @MainActor func testExternalKeyboardPathDoesNotCallAXSetter() async {
         let target = TestTextTarget()
-        target.prefersKeyboardInput = true
+        target.insertionMethod = .keyboard
         let result = await TextInserter().deliver("Веб-поле", to: target, modifiersDown: { false })
         XCTAssertTrue(result.inserted)
         XCTAssertTrue(target.replacements.isEmpty)
@@ -120,7 +186,7 @@ final class TextInserterTests: XCTestCase {
     }
     @MainActor func testRejectedInputKeepsHUDAndTextForRetry() async {
         let app = AppModel(), target = TestTextTarget()
-        target.prefersKeyboardInput = true; target.ignoreTyping = true
+        target.insertionMethod = .keyboard; target.ignoreTyping = true
         app.lastText = "Готовый текст"
         var closed = false
         app.hideHUD = { closed = true }

@@ -110,8 +110,9 @@ struct RecordingHUD: View {
                     if app.phase == .error {
                         HStack {
                             Button { app.retryInsertion() } label: { Label("Вставить в поле", systemImage: "text.cursor") }.buttonStyle(PrimaryButton(compact: true))
-                            if !app.accessibility {
-                                Button("Разрешить доступ") { TextInserter.requestAccessibility() }.buttonStyle(QuietButton())
+                            CopyTextButton(text: app.lastText).buttonStyle(QuietButton())
+                            if app.controlAccess != .keyboard {
+                                Button("Доступ…") { app.requestTargetAccess() }.buttonStyle(QuietButton())
                             }
                         }
                     }

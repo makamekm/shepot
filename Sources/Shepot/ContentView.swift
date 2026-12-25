@@ -56,8 +56,8 @@ struct ContentView: View {
                 HStack(spacing: 5) { KeyCap(text: settings.activationShortcut.keyLabel); if settings.activationShortcut.isDoubleTap { KeyCap(text: settings.activationShortcut.keyLabel) }; Spacer() }.padding(.top, 3)
             }.padding(15).background(Palette.background, in: RoundedRectangle(cornerRadius: 13))
             HStack(spacing: 7) {
-                Circle().fill(app.accessibility ? Palette.green : .orange).frame(width: 6, height: 6)
-                Text(app.accessibility ? "Готов к диктовке" : "Нужна настройка доступа").font(.system(size: 10)).foregroundStyle(Palette.muted)
+                Circle().fill(app.readyForDictation ? Palette.green : .orange).frame(width: 6, height: 6)
+                Text(app.readyForDictation ? "Готов к диктовке" : app.recordingAccessGranted ? app.controlAccess.description : "Нужен доступ к записи").font(.system(size: 10)).foregroundStyle(Palette.muted)
             }.padding(.top, 20).padding(.leading, 6)
             Text("Сделано для ваших мыслей").font(.system(size: 9)).foregroundStyle(Palette.muted.opacity(0.7)).padding(.leading, 6).padding(.top, 8)
         }.padding(.horizontal, 18).padding(.top, 55).padding(.bottom, 25).background(Palette.sidebar)
@@ -77,14 +77,14 @@ struct HomeView: View {
         }
         if app.isBusy { InWindowRecordingView(app: app, recorder: app.recorder) }
         hero
-        if !app.accessibility || !app.recordingAccessGranted {
+        if !app.readyForDictation {
             HStack(spacing: 13) {
                 Image(systemName: "hand.raised").font(.system(size: 20)).foregroundStyle(Palette.accent)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Один раз настроить — и можно говорить").font(.system(size: 12, weight: .semibold))
-                    Text(settings.language.usesAppleSpeech
-                         ? "Микрофон, распознавание речи и универсальный доступ для клавиши активации."
-                         : "Микрофон для диктовки и универсальный доступ для клавиши активации.").font(.system(size: 11)).foregroundStyle(Palette.muted)
+                    Text(app.recordingAccessGranted ? app.controlAccess.description : "Настройте доступ для диктовки").font(.system(size: 12, weight: .semibold))
+                    Text(app.recordingAccessGranted
+                         ? "Если вставка недоступна, скопируйте готовый текст прямо с панели."
+                         : settings.language.usesAppleSpeech ? "Для записи нужны микрофон и распознавание речи." : "Разрешите доступ к микрофону.").font(.system(size: 11)).foregroundStyle(Palette.muted)
                 }
                 Spacer()
                 Button("Настроить") { app.section = .settings }.buttonStyle(QuietButton())
@@ -175,7 +175,7 @@ struct HomeView: View {
             HStack {
                 Button(app.editorBusy ? "Оформляем…" : "Оформить текст") { app.editSample() }.buttonStyle(PrimaryButton(compact: true)).disabled(app.editorBusy || app.editorInput.isEmpty)
                 if !app.editorOutput.isEmpty {
-                    Button("Скопировать") { TextInserter.copy(app.editorOutput) }.buttonStyle(QuietButton())
+                    CopyTextButton(text: app.editorOutput).buttonStyle(QuietButton())
                 }
                 Spacer()
             }

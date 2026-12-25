@@ -1,11 +1,30 @@
 import SwiftUI
 import WhisperCore
 
+struct CopyTextButton: View {
+    let text: String
+    @State private var copied: Bool?
+    var body: some View {
+        Button {
+            copied = TextInserter.copy(text)
+        } label: {
+            Label(copied == true ? "Скопировано" : copied == false ? "Повторить" : "Копировать",
+                  systemImage: copied == true ? "checkmark" : copied == false ? "exclamationmark.triangle" : "doc.on.doc")
+        }
+        .help(copied == false ? "Не удалось записать текст в буфер обмена" : "Скопировать для вставки через ⌘V")
+        .onChange(of: text) { _, _ in copied = nil }
+        .task(id: copied) {
+            guard copied != nil else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            copied = nil
+        }
+    }
+}
+
 struct HistoryRow: View {
     var entry: Dictation
     var onDelete: () -> Void
     @State private var expanded = false
-    @State private var copied = false
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
@@ -26,7 +45,7 @@ struct HistoryRow: View {
                 Text("\(entry.words) слов · \(Int(entry.duration)) сек").font(.system(size: 10)).foregroundStyle(Palette.muted)
                 Spacer()
                 Button(expanded ? "Свернуть" : "Оригинал") { expanded.toggle() }.buttonStyle(.plain).foregroundStyle(Palette.muted)
-                Button { TextInserter.copy(entry.text); copied = true; Task { try? await Task.sleep(nanoseconds: 2_000_000_000); copied = false } } label: { Label(copied ? "Скопировано" : "Копировать", systemImage: copied ? "checkmark" : "doc.on.doc") }.buttonStyle(.plain)
+                CopyTextButton(text: entry.text).buttonStyle(.plain)
                 Button(role: .destructive, action: onDelete) { Image(systemName: "trash") }.buttonStyle(.plain).foregroundStyle(Palette.muted).help("Удалить диктовку")
             }.font(.system(size: 10))
         }.padding(18).background(.white, in: RoundedRectangle(cornerRadius: 13)).overlay(RoundedRectangle(cornerRadius: 13).stroke(Palette.line))

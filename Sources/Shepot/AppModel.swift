@@ -31,7 +31,8 @@ final class AppModel: ObservableObject {
     @Published var elapsed: TimeInterval = 0
     @Published var message = ""
     @Published var lastText = ""
-    @Published var accessibility = TextInserter.accessibilityGranted
+    @Published var controlAccess = AppControlAccess.current
+    var readyForDictation: Bool { recordingAccessGranted && controlAccess == .keyboard }
     @Published var microphone = SpeechRecorder.microphoneGranted
     @Published var speechPermission = SpeechRecorder.speechGranted
     var recordingAccessGranted: Bool {
@@ -137,14 +138,15 @@ final class AppModel: ObservableObject {
         }
     }
     func refreshPermissions() {
-        let wasGranted = accessibility
-        let currentAccessibility = TextInserter.accessibilityGranted
+        let currentAccess = AppControlAccess.current
         let currentMicrophone = SpeechRecorder.microphoneGranted
         let currentSpeech = SpeechRecorder.speechGranted
-        if accessibility != currentAccessibility { accessibility = currentAccessibility }
+        if controlAccess != currentAccess {
+            controlAccess = currentAccess
+            hotkey.stop(); hotkey.start()
+        }
         if microphone != currentMicrophone { microphone = currentMicrophone }
         if speechPermission != currentSpeech { speechPermission = currentSpeech }
-        if accessibility && !wasGranted { hotkey.stop(); hotkey.start() }
     }
     func startPermissionMonitoring() {
         guard permissionTimer == nil else { return }
@@ -320,6 +322,7 @@ final class AppModel: ObservableObject {
     func retryInsertion() {
         guard !isBusy, !lastText.isEmpty else { return }
         let destination = inserter.captureTarget()
+        target = destination
         let id = generation
         phase = .processing; message = "Вставляю текст…"
         work = Task { @MainActor in
@@ -337,6 +340,9 @@ final class AppModel: ObservableObject {
         case .failed: phase = .error
         }
         if delivery.shouldDismissHUD { hideHUD?() }
+    }
+    func requestTargetAccess() {
+        AppControlAccess.request(for: target?.bundleID)
     }
     func checkCodex() {
         guard !codexChecking else { return }
@@ -373,6 +379,7 @@ final class AppModel: ObservableObject {
                 catch { inputTestStatus = "Проверка отменена."; return }
             }
             let destination = inserter.captureTarget()
+            target = destination
             let testText = "Шёпот: проверка ввода 👋"
             let result = await inserter.deliver(testText, to: destination)
             guard !Task.isCancelled else { return }

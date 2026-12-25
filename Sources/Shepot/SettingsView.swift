@@ -16,7 +16,15 @@ struct SettingsView: View {
                 app.requestPermissions()
             })
             Divider()
-            permissionRow("Универсальный доступ", detail: "Глобальная клавиша активации и прямой ввод текста в поле.", granted: app.accessibility, action: { TextInserter.requestAccessibility() })
+            permissionRow(AppControlAccess.settingsName, detail: app.controlAccess.description, granted: app.controlAccess == .keyboard, action: { AppControlAccess.request() })
+            if app.controlAccess != .keyboard {
+                if #available(macOS 27.3, *) {
+                    Text("В разделе «\(AppControlAccess.settingsName)» нажмите +, выберите «Шёпот» и разрешите нужные приложения. Если доступ уже указан, но не работает, удалите из списка только «Шёпот» и добавьте текущую копию заново.")
+                        .font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
+                }
+                Text("При ограниченном доступе вставка работает в полях, которые разрешают замену выделения. В остальных нажмите «Копировать» на панели и вставьте текст через ⌘V.")
+                    .font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
+            }
             HStack {
                 Text("Статус обновляется автоматически после выдачи доступа.").font(.system(size: 10)).foregroundStyle(Palette.muted)
                 Spacer()
@@ -62,7 +70,7 @@ struct SettingsView: View {
             }
             Divider()
             Label("Текст вводится прямо в выбранное поле", systemImage: "text.cursor").font(.system(size: 12, weight: .medium))
-            Text("Буфер обмена не используется. Если вставка недоступна, текст останется в панели с кнопкой «Вставить в поле».").font(.system(size: 10)).foregroundStyle(Palette.muted)
+            Text("Автоматический ввод сохраняет буфер обмена. При ошибке можно повторить вставку или нажать «Копировать».").font(.system(size: 10)).foregroundStyle(Palette.muted)
             HStack {
                 Button(app.inputTestRunning ? "Проверяем…" : "Проверить ввод") { app.testInput() }
                     .buttonStyle(QuietButton()).disabled(app.inputTestRunning || app.isBusy)
@@ -123,7 +131,7 @@ struct SettingsView: View {
                 }
             if !launchError.isEmpty { Text(launchError).font(.system(size: 11)).foregroundStyle(Palette.muted) }
         }
-        HStack { BrandMark(size: 26); Text("Шёпот \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.0")").font(.system(size: 11, weight: .medium)); Spacer(); Text("Меньше клавиш. Больше вас.").font(.system(size: 11)).foregroundStyle(Palette.muted) }
+        HStack { BrandMark(size: 26); Text("Шёпот \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.1")").font(.system(size: 11, weight: .medium)); Spacer(); Text("Меньше клавиш. Больше вас.").font(.system(size: 11)).foregroundStyle(Palette.muted) }
     }
     private func card<Content: View>(_ number: String, _ title: String, _ subtitle: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 15) {

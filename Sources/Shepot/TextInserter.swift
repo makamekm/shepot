@@ -2,18 +2,26 @@ import AppKit
 import ApplicationServices
 import Carbon
 
+enum InsertionMethod {
+    case keyboard, selectionOnly, selectionOrKeyboard
+}
+
 @MainActor
 protocol TextInputTarget {
     var appName: String { get }
+    var bundleID: String? { get }
     var secure: Bool { get }
-    var prefersKeyboardInput: Bool { get }
+    var insertionMethod: InsertionMethod { get }
     func readState() -> TextInputState?
     func focusProblem() -> String?
     func replaceSelection(_ text: String) -> Bool
     func typeUnicode(_ text: String) async throws
 }
 
-extension TextInputTarget { var prefersKeyboardInput: Bool { false } }
+extension TextInputTarget {
+    var bundleID: String? { nil }
+    var insertionMethod: InsertionMethod { .selectionOrKeyboard }
+}
 
 struct TextInputState: Equatable {
     var value: String
@@ -96,16 +104,6 @@ enum UnicodeInput {
 @MainActor
 final class TextInserter {
     typealias Target = any TextInputTarget
-    static var accessibilityGranted: Bool { AXIsProcessTrusted() }
-
-    static func requestAccessibility() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-        _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-        openAccessibilitySettings()
-    }
-    static func openAccessibilitySettings() {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-    }
     func captureTarget() -> Target? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         if app.processIdentifier == ProcessInfo.processInfo.processIdentifier,
@@ -114,11 +112,10 @@ final class TextInserter {
             return LocalTextTarget(responder: responder)
         }
         guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return nil }
-        let element = Self.focusedElement(pid: app.processIdentifier)
+        let element = AppControlAccess.canControl(app.bundleIdentifier) ? Self.focusedElement(pid: app.processIdentifier) : nil
         return ExternalTextTarget(app: app, element: element)
     }
     fileprivate static func focusedElement(pid: pid_t) -> AXUIElement? {
-        guard Self.accessibilityGranted else { return nil }
         var value: CFTypeRef?
         let app = AXUIElementCreateApplication(pid)
         guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value) == .success,
@@ -142,8 +139,11 @@ final class TextInserter {
         guard !Task.isCancelled else { return InsertionResult(outcome: .failed, message: "Вставка отменена.") }
         guard !modifiersDown() else { return InsertionResult(outcome: .failed, message: "Отпустите клавиши сочетания и нажмите «Вставить в поле».") }
         if let problem = target.focusProblem() { return InsertionResult(outcome: .failed, message: problem) }
+        let method = target.insertionMethod
         let before = target.readState()
-        if !target.prefersKeyboardInput, before != nil, target.replaceSelection(text) {
+        let cannotType = InsertionResult(outcome: .failed, message: "Это поле не принимает прямую вставку, а отправка клавиш недоступна. Нажмите «Копировать» и вставьте текст через ⌘V.")
+        if method == .selectionOnly, before?.expectedValue(inserting: text) == nil { return cannotType }
+        if method != .keyboard, before != nil, target.replaceSelection(text) {
             switch await verify(text, before: before, target: target) {
             case .confirmed: return InsertionResult(outcome: .confirmed, message: "Вставлено в \(target.appName)")
             case .unchanged: break // Some AX setters return success while doing nothing.
@@ -151,11 +151,12 @@ final class TextInserter {
                 return InsertionResult(outcome: .failed, message: "Поле изменилось, но вставку подтвердить не удалось. Проверьте текст в поле перед повторной вставкой.")
             }
         }
+        guard method != .selectionOnly else { return cannotType }
         do {
             try await target.typeUnicode(text)
             switch await verify(text, before: before, target: target) {
             case .confirmed: return InsertionResult(outcome: .confirmed, message: "Вставлено в \(target.appName)")
-            case .unchanged: return InsertionResult(outcome: .failed, message: "Поле не приняло текст. Текст остался в панели, буфер обмена не изменён.")
+            case .unchanged: return InsertionResult(outcome: .failed, message: "Поле не приняло текст. Нажмите «Копировать» и вставьте его через ⌘V.")
             case .changedUnexpectedly:
                 guard !Task.isCancelled else { return InsertionResult(outcome: .failed, message: "Вставка отменена.") }
                 if let problem = target.focusProblem() { return InsertionResult(outcome: .failed, message: problem) }
@@ -185,10 +186,11 @@ final class TextInserter {
         guard let observed else { return .unavailable }
         return observed == before ? .unchanged : .changedUnexpectedly
     }
-    static func copy(_ text: String) {
+    static func copy(_ text: String, to pasteboard: NSPasteboard = .general) -> Bool {
         // Used only by explicit user-facing Copy buttons.
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        guard !text.isEmpty else { return false }
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
     }
 }
 
@@ -218,7 +220,9 @@ final class LocalTextTarget: TextInputTarget {
 
 @MainActor
 private final class ExternalTextTarget: TextInputTarget {
-    let prefersKeyboardInput = true
+    // Per-app control can allow AXSelectedText without granting global event posting.
+    var insertionMethod: InsertionMethod { CGPreflightPostEventAccess() ? .keyboard : .selectionOnly }
+    var bundleID: String? { app.bundleIdentifier }
     let app: NSRunningApplication
     let element: AXUIElement?
     let secure: Bool
@@ -237,8 +241,8 @@ private final class ExternalTextTarget: TextInputTarget {
         initialWindow = Self.window(element)
     }
     func focusProblem() -> String? {
-        guard TextInserter.accessibilityGranted else {
-            return "Разрешите Шёпоту «Универсальный доступ» в настройках macOS, затем повторите вставку. Буфер обмена не изменён."
+        guard AppControlAccess.canControl(bundleID) else {
+            return AppControlAccess.deniedMessage(for: appName)
         }
         guard !app.isTerminated else { return "Исходное приложение закрыто. Выберите новое поле и нажмите «Вставить в поле»." }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
@@ -260,7 +264,9 @@ private final class ExternalTextTarget: TextInputTarget {
         return "Поле ввода изменилось. Нажмите «Вставить в поле», чтобы ввести текст в выбранное поле."
     }
     func replaceSelection(_ text: String) -> Bool {
-        guard let current = TextInserter.focusedElement(pid: app.processIdentifier) else { return false }
+        guard !Task.isCancelled, focusProblem() == nil,
+              let current = TextInserter.focusedElement(pid: app.processIdentifier),
+              Self.string(current, kAXSubroleAttribute) != kAXSecureTextFieldSubrole else { return false }
         var settable: DarwinBoolean = false
         guard AXUIElementIsAttributeSettable(current, kAXSelectedTextAttribute as CFString, &settable) == .success, settable.boolValue else { return false }
         return AXUIElementSetAttributeValue(current, kAXSelectedTextAttribute as CFString, text as CFString) == .success
@@ -279,7 +285,7 @@ private final class ExternalTextTarget: TextInputTarget {
     }
     func typeUnicode(_ text: String) async throws {
         guard CGPreflightPostEventAccess() else {
-            throw AppError.message("macOS не разрешает отправку клавиш. Проверьте «Универсальный доступ» для Шёпота.")
+            throw AppError.message("macOS не разрешает отправку клавиш. Нажмите «Копировать» и вставьте текст через ⌘V.")
         }
         for units in UnicodeInput.chunks(text) {
             try Task.checkCancellation()
