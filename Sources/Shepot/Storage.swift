@@ -17,6 +17,7 @@ struct Dictation: Codable, Identifiable {
 
 @MainActor
 final class AppSettings: ObservableObject {
+    @Published var microphoneID: String { didSet { defaults.set(microphoneID, forKey: "microphoneID") } }
     @Published var language: SpeechLanguage { didSet { save() } }
     @Published var activationShortcut: ActivationShortcut { didSet { save() } }
     @Published var style: WritingStyle { didSet { save() } }
@@ -27,7 +28,7 @@ final class AppSettings: ObservableObject {
     @Published var saveHistory: Bool { didSet { save() } }
     @Published var offlineOnly: Bool { didSet { save() } }
     @Published var dictionary: [DictionaryEntry] { didSet { save() } }
-    @Published var hasAPIKey: Bool
+    @Published var hasAPIKey = false
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -35,6 +36,7 @@ final class AppSettings: ObservableObject {
         let d = defaults
         let shortcut = d.data(forKey: "activationShortcut").flatMap { try? JSONDecoder().decode(ActivationShortcut.self, from: $0) }
         activationShortcut = shortcut?.isValid == true ? shortcut! : .default
+        microphoneID = d.string(forKey: "microphoneID") ?? ""
         language = SpeechLanguage(saved: d.string(forKey: "language"))
         style = WritingStyle(rawValue: d.string(forKey: "style") ?? "") ?? .clean
         useAI = d.object(forKey: "useAI") as? Bool ?? true
@@ -44,7 +46,9 @@ final class AppSettings: ObservableObject {
         saveHistory = d.object(forKey: "saveHistory") as? Bool ?? true
         offlineOnly = d.bool(forKey: "offlineOnly")
         dictionary = (try? JSONDecoder().decode([DictionaryEntry].self, from: d.data(forKey: "dictionary") ?? Data())) ?? []
-        // Do not read Keychain on launch; metadata lookup does not prompt for access.
+    }
+
+    func refreshAPIKeyStatus() {
         hasAPIKey = Keychain.containsKey()
     }
 
@@ -110,7 +114,16 @@ enum Keychain {
 
 @MainActor
 final class HistoryStore: ObservableObject {
-    @Published private(set) var entries: [Dictation] = []
+    @Published private(set) var entries: [Dictation] = [] {
+        didSet { cachedWordCount = nil }
+    }
+    private var cachedWordCount: Int?
+    var totalWords: Int {
+        if let cachedWordCount { return cachedWordCount }
+        let count = entries.reduce(0) { $0 + $1.words }
+        cachedWordCount = count
+        return count
+    }
     @Published var storageError: String?
     private let url: URL
 

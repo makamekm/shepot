@@ -57,9 +57,15 @@ enum TranscriptText {
                 if allowClippedEdges, size >= 2,
                    let first = start.first, let last = end.last, !first.isEmpty, !last.isEmpty,
                    let oldFirst = end.first, let newLast = start.last, let clipped = tail.last,
-                   oldFirst.hasSuffix(first), newLast.hasPrefix(last),
+                   oldFirst.hasSuffix(first),
                    end.dropFirst().dropLast().elementsEqual(start.dropFirst().dropLast()) {
-                    return String(previous[..<clipped.startIndex]) + next[head[size - 1].startIndex...]
+                    // A CTC cut can leave only the second sound of a word. Require
+                    // several matching words before replacing this very short fragment.
+                    let clippedSound = size >= 4 && last.count <= 2 && newLast.count >= 4
+                        && newLast.dropFirst().hasPrefix(last)
+                    if newLast.hasPrefix(last) || clippedSound {
+                        return String(previous[..<clipped.startIndex]) + next[head[size - 1].startIndex...]
+                    }
                 }
             }
         }
@@ -123,7 +129,7 @@ struct SpeechTranscript {
     }
 }
 
-/// A bounded RAM-only replay buffer. The audio tap and recognizer share this feed.
+/// A bounded RAM-only replay buffer. Microphone capture and the recognizer share this feed.
 final class SpeechAudioFeed: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.shepot.speech-feed")
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -133,6 +139,10 @@ final class SpeechAudioFeed: @unchecked Sendable {
 
     func append(_ buffer: AVAudioPCMBuffer) {
         guard buffer.frameLength > 0, let copy = Self.copy(buffer) else { return }
+        appendOwned(copy)
+    }
+    /// The producer transfers a unique buffer and must not mutate it after this call.
+    func appendOwned(_ copy: AVAudioPCMBuffer) {
         // Recognition/replay must never block the real-time microphone callback.
         queue.async { [self] in
             buffers.append(copy)
@@ -145,7 +155,7 @@ final class SpeechAudioFeed: @unchecked Sendable {
         }
     }
     /// Drain new microphone samples in capture order. Copy outside the queue so
-    /// the tap can keep filling the next batch during GigaAM inference.
+    /// the microphone can keep filling the next batch during GigaAM inference.
     func drainMono() -> [Float] {
         let batch = queue.sync {
             let batch = buffers

@@ -59,6 +59,47 @@ final class GigaAMTests: XCTestCase {
         XCTAssertEqual(preview.text, "Мысль")
     }
 
+    @MainActor func testFinalReusesCurrentPreviewButDecodesAnyNewSpeech() async throws {
+        for tail: [Float] in [[], [0, 0], [0, 0.1]] {
+            var calls = 0
+            let session = GigaAMSession(sampleRate: 100) { _, _ in
+                calls += 1
+                return calls == 1 ? "Первое" : "Первое слово"
+            }
+            try await session.update([1] + Array(repeating: 0, count: 40), final: false) { _ in XCTFail() }
+            try await session.update(tail, final: true) { _ in XCTFail() }
+            let moreSpeech = tail.contains(0.1)
+            XCTAssertEqual(calls, moreSpeech ? 2 : 1)
+            XCTAssertEqual(session.text, moreSpeech ? "Первое слово" : "Первое")
+        }
+    }
+
+    @MainActor func testFailedPreviewIsRetriedOnStopEvenWithNoNewAudio() async throws {
+        var calls = 0
+        let session = GigaAMSession(sampleRate: 100) { _, _ in
+            calls += 1
+            if calls == 1 { throw AppError.message("retry") }
+            return "Вторая попытка"
+        }
+        do {
+            try await session.update([1], final: false) { _ in XCTFail() }
+            XCTFail("Expected failure")
+        } catch { XCTAssertEqual(error.localizedDescription, "retry") }
+        try await session.update([], final: true) { _ in XCTFail() }
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(session.text, "Вторая попытка")
+    }
+
+    func testClippedSoundNeedsStrongOverlappingContext() {
+        let first = "Сдать чемоданы в багажное отделение и спокойно ы"
+        let second = "В багажное отделение и спокойно выпить кофе"
+        let merged = TranscriptText.appending(second, to: first, audioOverlap: true, allowClippedEdges: true)
+        XCTAssertEqual(merged, "Сдать чемоданы в багажное отделение и спокойно выпить кофе")
+        XCTAssertEqual(TranscriptText.appending(second, to: first, audioOverlap: false, allowClippedEdges: true), first + " " + second)
+        XCTAssertEqual(TranscriptText.appending("Кофе пить", to: "Кофе и", audioOverlap: true, allowClippedEdges: true),
+                       "Кофе и Кофе пить")
+    }
+
     @MainActor func testPauseSeparatesGenuinelyRepeatedWords() async throws {
         var checkpoints: [String] = []
         let session = GigaAMSession(sampleRate: 100) { _, _ in "Повтор." }
@@ -153,16 +194,11 @@ final class GigaAMTests: XCTestCase {
             try say.run()
             say.waitUntilExit()
             XCTAssertEqual(say.terminationStatus, 0)
-            let audio = try AVAudioFile(forReading: file)
-            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: AVAudioFrameCount(audio.length)))
-            try audio.read(into: buffer)
-            let feed = SpeechAudioFeed()
-            feed.append(buffer)
-            let session = GigaAMSession(sampleRate: Int(buffer.format.sampleRate)) { samples, rate in
+            let samples = try await convertedMicrophoneSamples(from: file)
+            let session = GigaAMSession(sampleRate: MicrophonePCMConverter.sampleRate) { samples, rate in
                 try await recognizer.transcribe(samples, sampleRate: rate)
             }
-            let samples = feed.drainMono()
-            let previewCount = Int(buffer.format.sampleRate * 3)
+            let previewCount = MicrophonePCMConverter.sampleRate * 3
             try await session.update(Array(samples.prefix(previewCount)), final: false) { _ in XCTFail() }
             XCTAssertFalse(session.text.isEmpty)
             try await session.update(Array(samples.dropFirst(previewCount)), final: true) { _ in }

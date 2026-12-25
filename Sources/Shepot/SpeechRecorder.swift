@@ -10,7 +10,8 @@ final class SpeechRecorder: ObservableObject {
     @Published private(set) var isOnDevice = false
     @Published var status = ""
     var onCheckpoint: ((String) -> Void)?
-    private var engine = AVAudioEngine()
+    var onInterruption: ((String) -> Void)?
+    private var capture: MicrophoneCapture?
     private var feed = SpeechAudioFeed()
     private let gigaAM = GigaAMRecognizer()
     private var localSession: GigaAMSession?
@@ -19,7 +20,6 @@ final class SpeechRecorder: ObservableObject {
     private var task: SFSpeechRecognitionTask?
     private var recognizer: SFSpeechRecognizer?
     private var words = SpeechTranscript()
-    private var tapInstalled = false
     private var finishing = false
     private var recognitionEnded = false
     private var offlineOnly = false
@@ -63,7 +63,11 @@ final class SpeechRecorder: ObservableObject {
         try Task.checkCancellation()
     }
 
-    func start(language: SpeechLanguage, offlineOnly: Bool, hints: [String]) async throws {
+    func prewarm() {
+        Task.detached(priority: .utility) { [gigaAM] in try? await gigaAM.prepare() }
+    }
+
+    func start(language: SpeechLanguage, offlineOnly: Bool, hints: [String], microphoneID: String) async throws {
         cancel()
         transcript = ""; words = SpeechTranscript(); level = 0; status = ""
         finishing = false; recoveries = 0; lastFailure = nil
@@ -77,44 +81,35 @@ final class SpeechRecorder: ObservableObject {
                 throw AppError.message("Для этого языка локальное распознавание недоступно. Отключите «Apple Speech только на устройстве» или выберите другой язык.")
             }
             self.recognizer = recognizer
-        } else {
-            try await gigaAM.prepare()
-            try Task.checkCancellation()
         }
-        // Reusing an engine after a device/service interruption can retain a stale format.
-        engine = AVAudioEngine(); feed = SpeechAudioFeed()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw AppError.message("Микрофон не найден. Подключите устройство ввода.") }
-        if let recognizer {
-            beginRecognition(replay: false, local: recognizer.supportsOnDeviceRecognition)
-        } else {
-            isOnDevice = true
-            localSession = GigaAMSession(sampleRate: Int(format.sampleRate)) { [gigaAM] samples, rate in
-                try await gigaAM.transcribe(samples, sampleRate: rate)
+        let id = sessionID
+        feed = SpeechAudioFeed()
+        let input = MicrophoneCapture(feed: feed, onLevel: { [weak self] value in
+            guard let self, self.sessionID == id, !self.finishing else { return }
+            self.level = value
+        }, onFailure: { [weak self] reason in
+            guard let self, self.sessionID == id, !self.finishing else { return }
+            self.onInterruption?(reason)
+        })
+        capture = input
+        do {
+            try await input.start(deviceID: microphoneID)
+            guard sessionID == id, !Task.isCancelled else { throw CancellationError() }
+            if let recognizer {
+                // Capture may have already delivered its first buffers while starting.
+                beginRecognition(replay: true, local: recognizer.supportsOnDeviceRecognition)
+            } else {
+                try await gigaAM.prepare()
+                guard sessionID == id, !Task.isCancelled else { throw CancellationError() }
+                isOnDevice = true
+                localSession = GigaAMSession(sampleRate: MicrophonePCMConverter.sampleRate) { [gigaAM] samples, rate in
+                    try await gigaAM.transcribe(samples, sampleRate: rate)
+                }
             }
+        } catch {
+            if sessionID == id { cancel() }
+            throw error
         }
-        let id = sessionID, audioFeed = feed
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            audioFeed.append(buffer)
-            guard let channel = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
-            var total: Float = 0
-            let stride = buffer.stride
-            for i in 0..<Int(buffer.frameLength) {
-                let sample = channel[i * stride]
-                total += sample * sample
-            }
-            let rms = sqrt(total / Float(buffer.frameLength))
-            let normalized = min(1, max(0, (Double(20 * log10(max(rms, 0.00001))) + 55) / 45))
-            Task { @MainActor [weak self] in
-                guard self?.sessionID == id else { return }
-                self?.level = normalized
-            }
-        }
-        tapInstalled = true
-        engine.prepare()
-        do { try engine.start() }
-        catch { cancel(); throw AppError.message("Не удалось запустить микрофон: \(error.localizedDescription)") }
         let timer = Timer(timeInterval: localSession == nil ? 0.25 : 0.9, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.sessionID == id, !self.finishing, !self.rotating else { return }
@@ -256,7 +251,7 @@ final class SpeechRecorder: ObservableObject {
         finishing = true
         recoveryTask?.cancel(); recoveryTask = nil
         windowTimer?.invalidate(); windowTimer = nil
-        stopEngine()
+        stopCapture()
         if let localSession {
             // Let the pending preview commit its window, then include every sample
             // captured during inference, even for a stop before the first tick.
@@ -267,6 +262,7 @@ final class SpeechRecorder: ObservableObject {
             transcript = localSession.text
             return transcript
         }
+        guard recognizer != nil else { return transcript }
         let handover = rotationTask
         if let handover { await handover.value }
         guard sessionID == id, !Task.isCancelled else { return "" }
@@ -297,12 +293,12 @@ final class SpeechRecorder: ObservableObject {
         windowTimer?.invalidate(); windowTimer = nil
         rotationTask?.cancel(); rotationTask = nil; rotating = false
         recoveryTask?.cancel(); recoveryTask = nil
-        stopEngine(); feed.endAudio(); task?.cancel()
+        stopCapture(); feed.endAudio(); task?.cancel()
         task = nil; request = nil; recognizer = nil; feed.reset(); level = 0
     }
-    private func stopEngine() {
-        engine.stop()
-        if tapInstalled { engine.inputNode.removeTap(onBus: 0); tapInstalled = false }
+    private func stopCapture() {
+        capture?.stop()
+        capture = nil
         level = 0
     }
 }

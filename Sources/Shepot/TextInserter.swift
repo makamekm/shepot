@@ -77,13 +77,14 @@ struct InsertionResult {
 enum UnicodeInput {
     // Respect UTF-16 boundaries, including surrogate pairs, across keyboard events.
     static func chunks(_ text: String, limit: Int = 20) -> [[UniChar]] {
-        var chunks: [[UniChar]] = [], current: [UniChar] = []
-        for scalar in text.unicodeScalars {
-            let units = Array(String(scalar).utf16)
-            if current.count + units.count > max(2, limit) { chunks.append(current); current = [] }
-            current.append(contentsOf: units)
+        let units = Array(text.utf16), limit = max(2, limit)
+        var chunks: [[UniChar]] = [], start = 0
+        while start < units.count {
+            var end = start + min(limit, units.count - start)
+            if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
+            chunks.append(Array(units[start..<end]))
+            start = end
         }
-        if !current.isEmpty { chunks.append(current) }
         return chunks
     }
     static func events(for units: [UniChar]) throws -> (CGEvent, CGEvent) {
@@ -131,9 +132,9 @@ final class TextInserter {
         guard let target else { return InsertionResult(outcome: .failed, message: "Выберите поле ввода и нажмите «Вставить в поле».") }
         guard !target.secure else { return InsertionResult(outcome: .failed, message: "В поле пароля текст не вводится. Выберите обычное поле.") }
         // Wait for the activation shortcut modifiers to be released before injecting text.
-        for _ in 0..<100 {
-            if !modifiersDown() { break }
-            do { try await Task.sleep(nanoseconds: 30_000_000) }
+        let releaseDeadline = ContinuousClock.now + .seconds(3)
+        while modifiersDown(), ContinuousClock.now < releaseDeadline {
+            do { try await Task.sleep(for: .milliseconds(10)) }
             catch { return InsertionResult(outcome: .failed, message: "Вставка отменена.") }
         }
         guard !Task.isCancelled else { return InsertionResult(outcome: .failed, message: "Вставка отменена.") }
@@ -173,15 +174,20 @@ final class TextInserter {
     private func verify(_ text: String, before: TextInputState?, target: Target) async -> InputVerification {
         guard let before else { return .unavailable }
         var observed: TextInputState?
-        for _ in 0..<16 {
+        for attempt in 0..<18 {
             guard !Task.isCancelled, target.focusProblem() == nil else { return .unavailable }
             observed = target.readState()
             if let observed, observed.confirmsInsertion(text, from: before) {
                 // Allow the target UI to render; don't trust a transient AX cache update.
-                do { try await Task.sleep(nanoseconds: 80_000_000) } catch { return .unavailable }
+                do { try await Task.sleep(for: .milliseconds(40)) } catch { return .unavailable }
+                guard !Task.isCancelled, target.focusProblem() == nil else { return .unavailable }
                 if target.readState()?.confirmsInsertion(text, from: before) == true { return .confirmed }
             }
-            do { try await Task.sleep(nanoseconds: 30_000_000) } catch { return .unavailable }
+            // Check promptly on the next frame, keeping the grace period for slow fields.
+            if attempt < 17 {
+                do { try await Task.sleep(for: .milliseconds(attempt < 2 ? 10 : 30)) }
+                catch { return .unavailable }
+            }
         }
         guard let observed else { return .unavailable }
         return observed == before ? .unchanged : .changedUnexpectedly
@@ -235,10 +241,12 @@ private final class ExternalTextTarget: TextInputTarget {
     init(app: NSRunningApplication, element: AXUIElement?) {
         self.app = app; self.element = element
         secure = Self.string(element, kAXSubroleAttribute) == kAXSecureTextFieldSubrole
-        initialID = Self.string(element, kAXIdentifierAttribute)
-        initialRole = Self.string(element, kAXRoleAttribute)
-        initialFrame = Self.frame(element)
-        initialWindow = Self.window(element)
+        let snapshot = Self.attributes(element, [kAXIdentifierAttribute, kAXRoleAttribute, kAXPositionAttribute,
+                                                 kAXSizeAttribute, kAXWindowAttribute])
+        initialID = snapshot[kAXIdentifierAttribute] as? String
+        initialRole = snapshot[kAXRoleAttribute] as? String
+        initialFrame = Self.frame(snapshot)
+        initialWindow = Self.window(snapshot)
     }
     func focusProblem() -> String? {
         guard AppControlAccess.canControl(bundleID) else {
@@ -253,13 +261,15 @@ private final class ExternalTextTarget: TextInputTarget {
         if Self.string(current, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return "В поле пароля текст не вводится." }
         guard let element, let current else { return nil }
         if CFEqual(element, current) { return nil }
+        let snapshot = Self.attributes(current, [kAXIdentifierAttribute, kAXRoleAttribute, kAXPositionAttribute,
+                                                 kAXSizeAttribute, kAXWindowAttribute])
         let sameWindow: Bool
-        if let initialWindow, let currentWindow = Self.window(current) { sameWindow = CFEqual(initialWindow, currentWindow) }
+        if let initialWindow, let currentWindow = Self.window(snapshot) { sameWindow = CFEqual(initialWindow, currentWindow) }
         else { sameWindow = false }
         // Browsers can recreate AX objects for the same input while a dictation is processing.
-        if sameWindow, let initialID, !initialID.isEmpty, initialID == Self.string(current, kAXIdentifierAttribute),
-           initialRole == Self.string(current, kAXRoleAttribute) { return nil }
-        if sameWindow, let initialFrame, let currentFrame = Self.frame(current), initialRole == Self.string(current, kAXRoleAttribute),
+        if sameWindow, let initialID, !initialID.isEmpty, initialID == snapshot[kAXIdentifierAttribute] as? String,
+           initialRole == snapshot[kAXRoleAttribute] as? String { return nil }
+        if sameWindow, let initialFrame, let currentFrame = Self.frame(snapshot), initialRole == snapshot[kAXRoleAttribute] as? String,
            InputFieldGeometry.isSameField(initialFrame, currentFrame) { return nil }
         return "Поле ввода изменилось. Нажмите «Вставить в поле», чтобы ввести текст в выбранное поле."
     }
@@ -272,12 +282,12 @@ private final class ExternalTextTarget: TextInputTarget {
         return AXUIElementSetAttributeValue(current, kAXSelectedTextAttribute as CFString, text as CFString) == .success
     }
     func readState() -> TextInputState? {
-        guard let current = TextInserter.focusedElement(pid: app.processIdentifier),
-              let value = Self.string(current, kAXValueAttribute) else { return nil }
-        var rangeValue: CFTypeRef?, range: CFRange = CFRange(location: 0, length: 0)
+        guard let current = TextInserter.focusedElement(pid: app.processIdentifier) else { return nil }
+        let snapshot = Self.attributes(current, [kAXValueAttribute, kAXSelectedTextRangeAttribute])
+        guard let value = snapshot[kAXValueAttribute] as? String else { return nil }
+        var range = CFRange(location: 0, length: 0)
         var selection: NSRange?
-        if AXUIElementCopyAttributeValue(current, kAXSelectedTextRangeAttribute as CFString, &rangeValue) == .success,
-           let rangeValue, CFGetTypeID(rangeValue) == AXValueGetTypeID(),
+        if let rangeValue = snapshot[kAXSelectedTextRangeAttribute], CFGetTypeID(rangeValue) == AXValueGetTypeID(),
            AXValueGetValue(rangeValue as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0 {
             selection = NSRange(location: range.location, length: range.length)
         }
@@ -287,7 +297,8 @@ private final class ExternalTextTarget: TextInputTarget {
         guard CGPreflightPostEventAccess() else {
             throw AppError.message("macOS не разрешает отправку клавиш. Нажмите «Копировать» и вставьте текст через ⌘V.")
         }
-        for units in UnicodeInput.chunks(text) {
+        for (index, units) in UnicodeInput.chunks(text).enumerated() {
+            if index > 0 { try await Task.sleep(for: .milliseconds(4)) }
             try Task.checkCancellation()
             if let problem = focusProblem() { throw AppError.message(problem + " Ввод остановлен.") }
             let flags = CGEventSource.flagsState(.combinedSessionState)
@@ -296,14 +307,26 @@ private final class ExternalTextTarget: TextInputTarget {
             }
             let (down, up) = try UnicodeInput.events(for: units)
             down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
-            try await Task.sleep(nanoseconds: 12_000_000)
         }
     }
-    private static func window(_ element: AXUIElement?) -> AXUIElement? {
-        guard let element else { return nil }
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXWindowAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    // One cross-process request instead of a round trip for every field property.
+    private static func attributes(_ element: AXUIElement?, _ names: [String]) -> [String: AnyObject] {
+        guard let element else { return [:] }
+        var values: CFArray?
+        if AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values) == .success,
+           let array = values as? [AnyObject], array.count == names.count {
+            return Dictionary(uniqueKeysWithValues: zip(names, array))
+        }
+        // Some editors only implement single-attribute queries.
+        var result: [String: AnyObject] = [:]
+        for name in names {
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success { result[name] = value }
+        }
+        return result
+    }
+    private static func window(_ attributes: [String: AnyObject]) -> AXUIElement? {
+        guard let value = attributes[kAXWindowAttribute], CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
     private static func string(_ element: AXUIElement?, _ attribute: String) -> String? {
@@ -312,12 +335,9 @@ private final class ExternalTextTarget: TextInputTarget {
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
         return value as? String
     }
-    private static func frame(_ element: AXUIElement?) -> CGRect? {
-        guard let element else { return nil }
-        var p: CFTypeRef?, s: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &p) == .success,
-              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &s) == .success,
-              let p, let s, CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+    private static func frame(_ attributes: [String: AnyObject]) -> CGRect? {
+        guard let p = attributes[kAXPositionAttribute], let s = attributes[kAXSizeAttribute],
+              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
         var point = CGPoint.zero, size = CGSize.zero
         guard AXValueGetValue(p as! AXValue, .cgPoint, &point), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
         return CGRect(origin: point, size: size)

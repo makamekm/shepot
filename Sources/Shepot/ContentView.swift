@@ -116,7 +116,7 @@ struct HomeView: View {
         }
         HStack(alignment: .center) {
             HStack(spacing: 21) {
-                stat("\(history.entries.reduce(0) { $0 + $1.words })", "слов надиктовано")
+                stat("\(history.totalWords)", "слов надиктовано")
                 Rectangle().fill(Palette.line).frame(width: 1, height: 28)
                 stat("\(history.entries.count)", "сохранённых мыслей")
             }

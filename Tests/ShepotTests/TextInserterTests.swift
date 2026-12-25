@@ -14,12 +14,16 @@ private final class TestTextTarget: TextInputTarget {
     var ignoreTyping = false
     var observable = true
     var problemAfterTyping: String?
+    var onRead: (() -> Void)?
     var valueAfterTyping: String?
     var state = TextInputState(value: "", selection: NSRange(location: 0, length: 0))
     var replacements: [String] = []
     var typed: [String] = []
     func focusProblem() -> String? { problem }
-    func readState() -> TextInputState? { observable ? state : nil }
+    func readState() -> TextInputState? {
+        onRead?()
+        return observable ? state : nil
+    }
     func replaceSelection(_ text: String) -> Bool {
         if acceptsSelection {
             replacements.append(text)
@@ -195,6 +199,18 @@ final class TextInserterTests: XCTestCase {
         XCTAssertEqual(app.phase, .error)
         XCTAssertEqual(app.lastText, "Готовый текст")
     }
+    @MainActor func testFocusChangeDuringConfirmationDoesNotReportSuccessOrRepeatInput() async {
+        let target = TestTextTarget()
+        target.insertionMethod = .keyboard
+        target.onRead = { [weak target] in
+            if target?.typed.isEmpty == false { target?.problem = "Сменилось поле" }
+        }
+        let result = await TextInserter().deliver("Фраза", to: target, modifiersDown: { false })
+        XCTAssertEqual(result.outcome, .failed)
+        XCTAssertEqual(target.typed, ["Фраза"])
+        XCTAssertTrue(target.replacements.isEmpty)
+    }
+
     @MainActor func testFocusLostAfterSendingToOpaqueInputRemainsFailure() async {
         let target = TestTextTarget()
         target.observable = false; target.problemAfterTyping = "Фокус изменился"

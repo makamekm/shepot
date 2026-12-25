@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import ServiceManagement
 
 struct SettingsView: View {
@@ -51,6 +52,9 @@ struct SettingsView: View {
         card("02", "Диктовка", settings.activationShortcut.instructions) {
             ShortcutSettingsView(app: app, settings: settings)
             Divider()
+            MicrophonePicker(selection: $settings.microphoneID)
+                .disabled(app.isBusy)
+            Divider()
             HStack {
                 Label("Язык речи", systemImage: "globe")
                 Spacer()
@@ -99,6 +103,7 @@ struct SettingsView: View {
             } else {
             HStack(spacing: 9) {
                 SecureField(settings.hasAPIKey ? "Новый API-ключ (текущий сохранён)" : "API-ключ OpenAI", text: $key).textFieldStyle(.roundedBorder).accessibilityLabel("API-ключ OpenAI")
+                    .onAppear { settings.refreshAPIKeyStatus() }
                 Button("Сохранить") {
                     do { try settings.saveAPIKey(key); key = ""; keyMessage = "Ключ сохранён в Связке ключей." }
                     catch { keyMessage = error.localizedDescription }
@@ -116,7 +121,7 @@ struct SettingsView: View {
             }
             Text("API оплачивается отдельно. Ключ хранится в Связке ключей macOS.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
             }
-            Text("На редактуру отправляется распознанный текст и словарь. Ожидание AI — до \(Int(settings.editorBackend.timeout)) секунд. Если AI недоступен, вводится текст с базовой пунктуацией. Во время редактуры \(settings.activationShortcut.stopLabel) вставляет без ожидания AI. Буфер обмена не используется.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
+            Text("На редактуру отправляется распознанный текст и словарь. Ожидание AI — до \(Int(settings.editorBackend.timeout)) секунд. Если AI недоступен, вводится текст с базовой пунктуацией. Чтобы вставить без ожидания AI, сразу после остановки записи нажмите \(settings.activationShortcut.stopLabel) ещё раз. Буфер обмена не используется.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
             Text("Без AI: базовая пунктуация, команды «новый абзац», «новая строка» и ваш словарь. Переформулирование и исправление грамматики доступны с AI.").font(.system(size: 10)).foregroundStyle(Palette.muted).lineSpacing(3)
         }.onAppear { app.checkCodex() }
         card("04", "Повседневные мелочи", "Шёпот остаётся в строке меню, когда вы закрываете окно.") {
@@ -131,7 +136,7 @@ struct SettingsView: View {
                 }
             if !launchError.isEmpty { Text(launchError).font(.system(size: 11)).foregroundStyle(Palette.muted) }
         }
-        HStack { BrandMark(size: 26); Text("Шёпот \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.1")").font(.system(size: 11, weight: .medium)); Spacer(); Text("Меньше клавиш. Больше вас.").font(.system(size: 11)).foregroundStyle(Palette.muted) }
+        HStack { BrandMark(size: 26); Text("Шёпот \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.2")").font(.system(size: 11, weight: .medium)); Spacer(); Text("Меньше клавиш. Больше вас.").font(.system(size: 11)).foregroundStyle(Palette.muted) }
     }
     private func card<Content: View>(_ number: String, _ title: String, _ subtitle: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -154,5 +159,37 @@ struct SettingsView: View {
     }
     private func openPrivacy(_ anchor: String) {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(anchor)")!)
+    }
+}
+
+private struct MicrophonePicker: View {
+    @Binding var selection: String
+    @State private var list: MicrophoneList?
+    @State private var refreshID = 0
+
+    var body: some View {
+        let missing = !selection.isEmpty && list?.inputs.contains { $0.id == selection } != true
+        let systemName = try? list?.selected("").name
+        HStack {
+            Label("Микрофон", systemImage: "mic")
+            Spacer()
+            Picker("Микрофон", selection: $selection) {
+                Text(systemName.map { "Системный · \($0)" } ?? "Системный").tag("")
+                if missing { Text(list == nil ? "Поиск…" : "Выбранный недоступен").tag(selection) }
+                ForEach(list?.inputs ?? []) { device in
+                    Text(device.name).tag(device.id)
+                }
+            }.labelsHidden().frame(maxWidth: 340).accessibilityLabel("Микрофон")
+        }
+        .task(id: refreshID) {
+            let devices = await Task.detached(priority: .userInitiated) { MicrophoneList.discover() }.value
+            if !Task.isCancelled { list = devices }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)) { _ in refreshID += 1 }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in refreshID += 1 }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshID += 1 }
+        if let list, case let .failure(error) = Result(catching: { try list.selected(selection) }) {
+            Text(error.localizedDescription).font(.system(size: 11)).foregroundStyle(Palette.muted)
+        }
     }
 }

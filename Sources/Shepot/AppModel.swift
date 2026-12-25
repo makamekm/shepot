@@ -66,6 +66,7 @@ final class AppModel: ObservableObject {
         var historyID: UUID?
     }
     private var prepared: PreparedDictation?
+    private var skipRequested = false
     private var recordingHistoryID: UUID?
     var showHUD: (() -> Void)?
     var hideHUD: (() -> Void)?
@@ -93,6 +94,18 @@ final class AppModel: ObservableObject {
             self?.onShortcutChange?(shortcut)
         }
         recorder.onCheckpoint = { [weak self] text in self?.checkpointRecording(text) }
+        recorder.onInterruption = { [weak self] reason in
+            guard let self else { return }
+            switch self.phase {
+            case .recording: self.finish(interruption: reason)
+            case .authorizing:
+                self.work?.cancel()
+                self.recorder.cancel()
+                self.phase = .error
+                self.message = reason
+            default: break
+            }
+        }
         hotkey.isRecording = { [weak self] in self?.phase == .recording }
         hotkey.onStart = { [weak self] in self?.start() }
         hotkey.onStop = { [weak self] in self?.finish() }
@@ -150,7 +163,6 @@ final class AppModel: ObservableObject {
     }
     func startPermissionMonitoring() {
         guard permissionTimer == nil else { return }
-        refreshPermissions()
         let polling = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshPermissions() }
         }
@@ -170,21 +182,21 @@ final class AppModel: ObservableObject {
         work?.cancel()
         let id = UUID(); generation = id
         lastText = ""; prepared = nil; recordingHistoryID = nil; timings = []; lastTimingSummary = ""
+        skipRequested = false
+        phase = .authorizing; elapsed = 0; message = "Подключаем микрофон…"
+        showHUD?()
         target = inserter.captureTarget()
         guard target?.secure != true else {
             message = "Выбрано поле пароля. Переключитесь в обычное текстовое поле."
-            phase = .error; showHUD?(); return
+            phase = .error; return
         }
-        phase = .authorizing; elapsed = 0; message = "Подключаем микрофон…"
-        showHUD?()
         work = Task { @MainActor in
             do {
                 let language = settings.language
                 try await SpeechRecorder.authorize(for: language)
                 guard generation == id, !Task.isCancelled else { return }
-                refreshPermissions()
-                if !language.usesAppleSpeech { message = "Подключаем GigaAM v4…" }
-                try await recorder.start(language: language, offlineOnly: settings.offlineOnly, hints: settings.dictionary.map(\.written))
+                try await recorder.start(language: language, offlineOnly: settings.offlineOnly,
+                                         hints: settings.dictionary.map(\.written), microphoneID: settings.microphoneID)
                 guard generation == id, !Task.isCancelled else { return }
                 phase = .recording; startedAt = Date(); message = "Говорите, я записываю"
                 timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
@@ -194,7 +206,7 @@ final class AppModel: ObservableObject {
                     }
                 }
             } catch {
-                guard generation == id else { return }
+                guard generation == id, !Task.isCancelled else { return }
                 recorder.cancel(); phase = .error; message = error.localizedDescription
                 refreshPermissions()
             }
@@ -208,7 +220,7 @@ final class AppModel: ObservableObject {
                              duration: Date().timeIntervalSince(startedAt), app: target?.appName ?? "Шёпот", usedAI: false)
         recordingHistoryID = entry.id; history.upsert(entry)
     }
-    func finish() {
+    func finish(interruption: String? = nil) {
         guard phase == .recording else { return }
         timer?.invalidate(); timer = nil
         elapsed = Date().timeIntervalSince(startedAt)
@@ -234,14 +246,14 @@ final class AppModel: ObservableObject {
                 lastText = TextProcessing.clean(TextProcessing.applyDictionary(draft, entries: dictionary), style: style)
                 checkpointRecording(draft)
                 recorder.cancel()
-                stopProgress(); phase = .error; message = error.localizedDescription
+                stopProgress(); phase = .error; message = interruption ?? error.localizedDescription
                 return
             }
             guard generation == id, !Task.isCancelled else { return }
             let speechFailure = recorder.failureMessage
             recorder.cancel()
             guard !raw.isEmpty else {
-                stopProgress(); phase = .error; message = speechFailure
+                stopProgress(); phase = .error; message = interruption ?? speechFailure
                 return
             }
             let base = TextProcessing.clean(TextProcessing.applyDictionary(raw, entries: dictionary), style: style)
@@ -251,8 +263,17 @@ final class AppModel: ObservableObject {
                 let entry = Dictation(id: recordingHistoryID ?? UUID(), date: startedAt, original: raw, text: base, style: style, duration: duration, app: destination?.appName ?? "Шёпот", usedAI: false)
                 historyID = entry.id; recordingHistoryID = entry.id; history.upsert(entry)
             }
+            // An unplugged microphone is not a request to edit or insert a partial dictation.
+            if let interruption {
+                stopProgress(); phase = .error; message = interruption
+                return
+            }
             let pending = PreparedDictation(base: base, destination: destination, historyID: historyID)
             prepared = pending
+            if useAI, skipRequested {
+                await deliverWithoutEditing(pending, generation: id)
+                return
+            }
             if useAI { beginStep(.editing, message: backend == .codexLuna ? "Codex Luna редактирует текст…" : "AI редактирует текст…") }
             do {
                 let edited = try await DictationEditing.run(base: base, useAI: useAI, style: style, timeout: backend.timeout) {
@@ -277,7 +298,9 @@ final class AppModel: ObservableObject {
         guard generation == id, !Task.isCancelled else { return }
         lastText = edited.text
         if !edited.notice.isEmpty { logger.error("AI fallback: \(edited.notice, privacy: .public)") }
-        if let historyID = pending.historyID { history.update(historyID, text: edited.text, usedAI: edited.usedAI) }
+        if let historyID = pending.historyID, edited.usedAI || edited.text != pending.base {
+            history.update(historyID, text: edited.text, usedAI: edited.usedAI)
+        }
         beginStep(.insertion, message: "Ввожу текст…")
         let delivery = await inserter.deliver(edited.text, to: pending.destination)
         guard generation == id, !Task.isCancelled else { return }
@@ -286,13 +309,18 @@ final class AppModel: ObservableObject {
         prepared = nil
     }
     func skipEditing() {
-        guard phase == .processing, processingStep == .editing, let pending = prepared else { return }
+        guard phase == .processing else { return }
+        // A second tap can arrive before the last speech window has finished decoding.
+        if processingStep == .speech { skipRequested = true; return }
+        guard processingStep == .editing, let pending = prepared else { return }
         let id = UUID(); generation = id
         work?.cancel()
+        work = Task { @MainActor in await deliverWithoutEditing(pending, generation: id) }
+    }
+    private func deliverWithoutEditing(_ pending: PreparedDictation, generation id: UUID) async {
         logger.info("AI skipped by activation shortcut; draft retained")
-        work = Task { @MainActor in
-            await deliverPrepared(EditedDictation(text: pending.base, usedAI: false, notice: "Введено без AI по вашему запросу."), pending: pending, generation: id)
-        }
+        let draft = EditedDictation(text: pending.base, usedAI: false, notice: "Введено без AI по вашему запросу.")
+        await deliverPrepared(draft, pending: pending, generation: id)
     }
     private func beginStep(_ step: ProcessingStep, message: String) {
         if progressTimer != nil { recordStepDuration() }

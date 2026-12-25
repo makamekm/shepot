@@ -46,13 +46,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isMovableByWindowBackground = true
         window.minSize = NSSize(width: 960, height: 720)
         window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
         window.delegate = self
         window.backgroundColor = NSColor(Palette.background)
         window.contentView = NSHostingView(rootView: ContentView(app: model, settings: model.settings, history: model.history))
         window.setFrameAutosaveName("ShepotMainWindow")
         window.center()
+        showWindow()
+        if !model.settings.language.usesAppleSpeech { model.recorder.prewarm() }
         panel = FloatingPanel(contentRect: NSRect(origin: .zero, size: RecordingHUD.panelSize), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Шёпот — диктовка"
+        panel.animationBehavior = .none
         panel.isOpaque = false; panel.backgroundColor = .clear
         panel.hasShadow = true; panel.level = .statusBar
         panel.hidesOnDeactivate = false
@@ -66,7 +70,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.hideHUD = { [weak self] in self?.panel.orderOut(nil) }
         model.hotkey.start()
         model.startPermissionMonitoring()
-        showWindow()
     }
     private func buildMenu() {
         let mainMenu = NSMenu()

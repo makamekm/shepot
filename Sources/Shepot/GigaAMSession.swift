@@ -12,6 +12,7 @@ final class GigaAMSession {
     private var committed = ""
     private var draft = ""
     private var overlap = 0
+    private var previewCurrent = false
 
     init(sampleRate: Int, decode: @escaping Decode) {
         self.sampleRate = sampleRate
@@ -23,16 +24,26 @@ final class GigaAMSession {
     }
 
     func update(_ audio: [Float], final: Bool, checkpoint: (String) -> Void) async throws {
+        // An in-flight preview can finish after the microphone has already stopped.
+        // Reuse it if there was no new sound after an established silent tail.
+        if previewCurrent, !audio.isEmpty {
+            let tail = sampleRate / 4
+            previewCurrent = tail > 0 && samples.count >= tail
+                && vDSP.maximumMagnitude(samples.suffix(tail)) < 0.001
+                && vDSP.maximumMagnitude(audio) < 0.001
+        }
         samples.append(contentsOf: audio)
         while samples.count > overlap {
             try Task.checkCancellation()
             let boundary = windowBoundary()
+            if boundary == nil, previewCurrent { break }
+            previewCurrent = false
             let count = boundary?.end ?? samples.count
-            let chunk = Array(samples.prefix(count))
+            let chunk = count == samples.count ? samples : Array(samples.prefix(count))
             let value = try await decode(chunk, sampleRate)
             try Task.checkCancellation()
             if !value.isEmpty { draft = value }
-            guard let boundary else { break }
+            guard let boundary else { previewCurrent = true; break }
             let full = text
             if !draft.isEmpty { checkpoint(full) }
             committed = full

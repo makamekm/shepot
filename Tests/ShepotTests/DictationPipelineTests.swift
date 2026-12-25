@@ -70,6 +70,26 @@ final class DictationPipelineTests: XCTestCase {
         XCTAssertEqual(result.text, "Сохранённый черновик.")
         XCTAssertFalse(result.usedAI)
     }
+    @MainActor func testSecondTapWhileFinishingSkipsAIAndKeepsTheWholeDraft() async throws {
+        let domain = "shepot-fast-stop-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let settings = AppSettings(defaults: defaults)
+        settings.codexPath = "/missing-codex-\(UUID().uuidString)"
+        settings.saveHistory = false
+        let app = AppModel(settings: settings)
+        app.phase = .recording
+        app.recorder.transcript = "Быстрая вставка"
+        app.finish()
+        app.skipEditing()
+        for _ in 0..<100 where app.phase == .processing { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(app.lastText, "Быстрая вставка.")
+        XCTAssertEqual(app.processingStep, .insertion)
+        XCTAssertTrue(app.message.contains("без AI по вашему запросу"))
+        XCTAssertFalse(app.lastTimingSummary.contains("AI"))
+        XCTAssertTrue(settings.useAI)
+    }
+
     @MainActor func testCancellingRecordingPreservesDraftInHistory() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("shepot-history-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
