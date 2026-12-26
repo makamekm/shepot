@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "Shepot uses the microphone during dictation to turn your speech into text.";
+"NSSpeechRecognitionUsageDescription" = "Shepot uses Apple Speech for German, Spanish and French. You can disable online audio processing in Shepot settings.";

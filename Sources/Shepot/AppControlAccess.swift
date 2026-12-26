@@ -7,8 +7,8 @@ enum AppControlAccess: Equatable {
     case unavailable, selectedApps, selectionOnly, keyboard
 
     static var settingsName: String {
-        if #available(macOS 27.3, *) { return "Обход защиты системы и приложений" }
-        return "Универсальный доступ"
+        if #available(macOS 27.3, *) { return L("Обход защиты системы и приложений") }
+        return L("Универсальный доступ")
     }
 
     static var current: Self {
@@ -34,15 +34,15 @@ enum AppControlAccess: Equatable {
     }
 
     static func deniedMessage(for app: String) -> String {
-        "macOS не разрешает Шёпоту вводить текст в \(app). Проверьте раздел «\(settingsName)» или нажмите «Копировать» и вставьте текст через ⌘V."
+        L("macOS не разрешает Шёпоту вводить текст в %@. Проверьте раздел «%@» или нажмите «Копировать» и вставьте текст через ⌘V.", app, settingsName)
     }
 
     var description: String {
         switch self {
-        case .unavailable: return "Нет доступа к другим приложениям"
-        case .selectedApps: return "Доступ к выбранным приложениям"
-        case .selectionOnly: return "Ввод только в поддерживаемые поля"
-        case .keyboard: return "Доступ к вводу разрешён"
+        case .unavailable: return L("Нет доступа к другим приложениям")
+        case .selectedApps: return L("Доступ к выбранным приложениям")
+        case .selectionOnly: return L("Ввод только в поддерживаемые поля")
+        case .keyboard: return L("Доступ к вводу разрешён")
         }
     }
 

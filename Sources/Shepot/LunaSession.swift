@@ -72,8 +72,8 @@ private enum LunaError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidResponse: return "Сеанс Codex Luna прервался до получения готового текста."
-        case .timeout: return "Истекло время ожидания Codex Luna."
+        case .invalidResponse: return L("Сеанс Codex Luna прервался до получения готового текста.")
+        case .timeout: return L("Истекло время ожидания Codex Luna.")
         }
     }
 }

@@ -21,12 +21,12 @@ struct AIEditor {
         if modelID == Self.defaultModel { body["reasoning"] = ["effort": "none"] }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw AppError.message("OpenAI вернул некорректный ответ.") }
+        guard let http = response as? HTTPURLResponse else { throw AppError.message(L("OpenAI вернул некорректный ответ.")) }
         guard (200...299).contains(http.statusCode) else {
             switch http.statusCode {
-            case 401: throw AppError.message("Проверьте API-ключ OpenAI в настройках.")
-            case 429: throw AppError.message("Лимит OpenAI исчерпан. Проверьте баланс или повторите позже.")
-            default: throw AppError.message("OpenAI недоступен (HTTP \(http.statusCode)). Проверьте модель и подключение.")
+            case 401: throw AppError.message(L("Проверьте API-ключ OpenAI в настройках."))
+            case 429: throw AppError.message(L("Лимит OpenAI исчерпан. Проверьте баланс или повторите позже."))
+            default: throw AppError.message(L("OpenAI недоступен (HTTP %@). Проверьте модель и подключение.", String(http.statusCode)))
             }
         }
         struct Response: Decodable {
@@ -39,9 +39,9 @@ struct AIEditor {
             var output: [Output]
         }
         let decoded = try JSONDecoder().decode(Response.self, from: data)
-        guard decoded.status == "completed" else { throw AppError.message("AI не закончил редактуру. Исходный текст сохранён.") }
+        guard decoded.status == "completed" else { throw AppError.message(L("AI не закончил редактуру. Исходный текст сохранён.")) }
         let edited = decoded.output.filter { $0.type == "message" }.flatMap { $0.content ?? [] }.filter { $0.type == "output_text" }.compactMap(\.text).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !edited.isEmpty else { throw AppError.message("AI не вернул текст. Исходная диктовка сохранена.") }
+        guard !edited.isEmpty else { throw AppError.message(L("AI не вернул текст. Исходная диктовка сохранена.")) }
         return edited
     }
 }

@@ -38,7 +38,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
-        model.onShortcutChange = { [weak self] shortcut in self?.shortcutMenuItem?.title = "Шёпот · \(shortcut.instructions)" }
+        model.settings.onInterfaceChange = { [weak self] in
+            guard let self else { return }
+            self.buildMenu()
+            self.panel.title = L("Шёпот — диктовка")
+            self.model.checkCodex()
+        }
+        model.onShortcutChange = { [weak self] shortcut in self?.shortcutMenuItem?.title = "Шёпот · \(shortcut.displayInstructions)" }
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1130, height: 870), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Шёпот"
         window.titleVisibility = .hidden
@@ -55,7 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         showWindow()
         if !model.settings.language.usesAppleSpeech { model.recorder.prewarm() }
         panel = FloatingPanel(contentRect: NSRect(origin: .zero, size: RecordingHUD.panelSize), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "Шёпот — диктовка"
+        panel.title = L("Шёпот — диктовка")
         panel.animationBehavior = .none
         panel.isOpaque = false; panel.backgroundColor = .clear
         panel.hasShadow = true; panel.level = .statusBar
@@ -76,28 +82,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Открыть Шёпот", action: #selector(showWindow), keyEquivalent: "0").target = self
+        appMenu.addItem(withTitle: L("Открыть Шёпот"), action: #selector(showWindow), keyEquivalent: "0").target = self
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Завершить Шёпот", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: L("Завершить Шёпот"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         let editItem = NSMenuItem()
         mainMenu.addItem(editItem)
-        let editMenu = NSMenu(title: "Правка")
-        for (title, selector, key) in [("Отменить", Selector(("undo:")), "z"), ("Вырезать", #selector(NSText.cut(_:)), "x"), ("Копировать", #selector(NSText.copy(_:)), "c"), ("Вставить", #selector(NSText.paste(_:)), "v"), ("Выбрать всё", #selector(NSText.selectAll(_:)), "a")] {
+        let editMenu = NSMenu(title: L("Правка"))
+        for (title, selector, key) in [(L("Отменить действие"), Selector(("undo:")), "z"), (L("Вырезать"), #selector(NSText.cut(_:)), "x"), (L("Копировать"), #selector(NSText.copy(_:)), "c"), (L("Вставить"), #selector(NSText.paste(_:)), "v"), (L("Выбрать всё"), #selector(NSText.selectAll(_:)), "a")] {
             editMenu.addItem(withTitle: title, action: selector, keyEquivalent: key)
         }
         editItem.submenu = editMenu
         NSApplication.shared.mainMenu = mainMenu
-        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        status.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Шёпот — голосовой ввод")
+        if status == nil { status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength) }
+        status.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: L("Шёпот — голосовой ввод"))
         let menu = NSMenu()
-        shortcutMenuItem = menu.addItem(withTitle: "Шёпот · \(model.settings.activationShortcut.instructions)", action: nil, keyEquivalent: "")
+        shortcutMenuItem = menu.addItem(withTitle: "Шёпот · \(model.settings.activationShortcut.displayInstructions)", action: nil, keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Начать / завершить диктовку", action: #selector(toggleRecording), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Открыть Шёпот", action: #selector(showWindow), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Настройки…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        menu.addItem(withTitle: L("Начать / завершить диктовку"), action: #selector(toggleRecording), keyEquivalent: "").target = self
+        menu.addItem(withTitle: L("Открыть Шёпот"), action: #selector(showWindow), keyEquivalent: "").target = self
+        menu.addItem(withTitle: L("Настройки…"), action: #selector(showSettings), keyEquivalent: ",").target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Завершить", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: L("Завершить"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         status.menu = menu
     }
     @objc private func toggleRecording() { model.toggle() }

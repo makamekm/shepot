@@ -14,7 +14,7 @@ extension ShortcutModifiers {
 
 enum ShortcutKeyboard {
     static func shortcut(for event: NSEvent) -> ActivationShortcut? {
-        let special: [UInt16: String] = [49: "Пробел", 48: "Tab", 36: "Return", 76: "Enter", 51: "⌫", 117: "⌦", 123: "←", 124: "→", 125: "↓", 126: "↑"]
+        let special: [UInt16: String] = [49: L("Пробел"), 48: "Tab", 36: "Return", 76: "Enter", 51: "⌫", 117: "⌦", 123: "←", 124: "→", 125: "↓", 126: "↑"]
         let label = ActivationShortcut.functionKeyLabel(event.keyCode) ?? special[event.keyCode]
             ?? event.charactersIgnoringModifiers?.uppercased() ?? ""
         let shortcut = ActivationShortcut.key(code: event.keyCode, modifiers: ShortcutModifiers(event.modifierFlags), label: label)
@@ -78,7 +78,7 @@ final class HotkeyMonitor {
         if modifiers.contains(.command) { flags |= UInt32(cmdKey) }
         if modifiers.contains(.shift) { flags |= UInt32(shiftKey) }
         let result = RegisterEventHotKey(UInt32(code), flags, EventHotKeyID(signature: 0x53485054, id: 1), GetApplicationEventTarget(), 0, &registeredKey)
-        if result != noErr { onRegistrationError?("Не удалось назначить \(shortcut.keyLabel). Возможно, сочетание занято. Выберите другое.") }
+        if result != noErr { onRegistrationError?(L("Не удалось назначить %@. Возможно, сочетание занято. Выберите другое.", shortcut.displayKey)) }
     }
     private func handleRegisteredKey(_ event: EventRef) -> OSStatus {
         guard captureHandler == nil, case .key(let code, let modifiers, _) = shortcut else { return OSStatus(eventNotHandledErr) }

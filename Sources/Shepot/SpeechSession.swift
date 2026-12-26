@@ -1,12 +1,21 @@
 import AVFoundation
 import Speech
 
-enum SpeechLanguage: String {
+enum SpeechLanguage: String, CaseIterable {
     case russianEnglish = "ru-RU", german = "de-DE", spanish = "es-ES", french = "fr-FR"
 
     // Both previous English locales now use the same bilingual model as Russian.
     init(saved: String?) {
         self = saved.flatMap(Self.init(rawValue:)) ?? .russianEnglish
+    }
+
+    var title: String {
+        switch self {
+        case .russianEnglish: return L("Авто · RU/EN")
+        case .german: return "Deutsch"
+        case .spanish: return "Español"
+        case .french: return "Français"
+        }
     }
 
     var usesAppleSpeech: Bool { self != .russianEnglish }

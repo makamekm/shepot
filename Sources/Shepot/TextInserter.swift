@@ -91,7 +91,7 @@ enum UnicodeInput {
         guard let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
-            throw AppError.message("macOS не удалось создать события ввода.")
+            throw AppError.message(L("macOS не удалось создать события ввода."))
         }
         down.flags = []; up.flags = []
         units.withUnsafeBufferPointer { buffer in
@@ -128,46 +128,46 @@ final class TextInserter {
     func deliver(_ text: String, to target: Target?, modifiersDown: () -> Bool = {
         !CGEventSource.flagsState(.combinedSessionState).intersection([.maskControl, .maskCommand, .maskShift, .maskAlternate]).isEmpty
     }) async -> InsertionResult {
-        guard !text.isEmpty else { return InsertionResult(outcome: .failed, message: "Нет текста для вставки.") }
-        guard let target else { return InsertionResult(outcome: .failed, message: "Выберите поле ввода и нажмите «Вставить в поле».") }
-        guard !target.secure else { return InsertionResult(outcome: .failed, message: "В поле пароля текст не вводится. Выберите обычное поле.") }
+        guard !text.isEmpty else { return InsertionResult(outcome: .failed, message: L("Нет текста для вставки.")) }
+        guard let target else { return InsertionResult(outcome: .failed, message: L("Выберите поле ввода и нажмите «Вставить в поле».")) }
+        guard !target.secure else { return InsertionResult(outcome: .failed, message: L("В поле пароля текст не вводится. Выберите обычное поле.")) }
         // Wait for the activation shortcut modifiers to be released before injecting text.
         let releaseDeadline = ContinuousClock.now + .seconds(3)
         while modifiersDown(), ContinuousClock.now < releaseDeadline {
             do { try await Task.sleep(for: .milliseconds(10)) }
-            catch { return InsertionResult(outcome: .failed, message: "Вставка отменена.") }
+            catch { return InsertionResult(outcome: .failed, message: L("Вставка отменена.")) }
         }
-        guard !Task.isCancelled else { return InsertionResult(outcome: .failed, message: "Вставка отменена.") }
-        guard !modifiersDown() else { return InsertionResult(outcome: .failed, message: "Отпустите клавиши сочетания и нажмите «Вставить в поле».") }
+        guard !Task.isCancelled else { return InsertionResult(outcome: .failed, message: L("Вставка отменена.")) }
+        guard !modifiersDown() else { return InsertionResult(outcome: .failed, message: L("Отпустите клавиши сочетания и нажмите «Вставить в поле».")) }
         if let problem = target.focusProblem() { return InsertionResult(outcome: .failed, message: problem) }
         let method = target.insertionMethod
         let before = target.readState()
-        let cannotType = InsertionResult(outcome: .failed, message: "Это поле не принимает прямую вставку, а отправка клавиш недоступна. Нажмите «Копировать» и вставьте текст через ⌘V.")
+        let cannotType = InsertionResult(outcome: .failed, message: L("Это поле не принимает прямую вставку, а отправка клавиш недоступна. Нажмите «Копировать» и вставьте текст через ⌘V."))
         if method == .selectionOnly, before?.expectedValue(inserting: text) == nil { return cannotType }
         if method != .keyboard, before != nil, target.replaceSelection(text) {
             switch await verify(text, before: before, target: target) {
-            case .confirmed: return InsertionResult(outcome: .confirmed, message: "Вставлено в \(target.appName)")
+            case .confirmed: return InsertionResult(outcome: .confirmed, message: L("Вставлено в %@", target.appName))
             case .unchanged: break // Some AX setters return success while doing nothing.
             case .changedUnexpectedly, .unavailable:
-                return InsertionResult(outcome: .failed, message: "Поле изменилось, но вставку подтвердить не удалось. Проверьте текст в поле перед повторной вставкой.")
+                return InsertionResult(outcome: .failed, message: L("Поле изменилось, но вставку подтвердить не удалось. Проверьте текст в поле перед повторной вставкой."))
             }
         }
         guard method != .selectionOnly else { return cannotType }
         do {
             try await target.typeUnicode(text)
             switch await verify(text, before: before, target: target) {
-            case .confirmed: return InsertionResult(outcome: .confirmed, message: "Вставлено в \(target.appName)")
-            case .unchanged: return InsertionResult(outcome: .failed, message: "Поле не приняло текст. Нажмите «Копировать» и вставьте его через ⌘V.")
+            case .confirmed: return InsertionResult(outcome: .confirmed, message: L("Вставлено в %@", target.appName))
+            case .unchanged: return InsertionResult(outcome: .failed, message: L("Поле не приняло текст. Нажмите «Копировать» и вставьте его через ⌘V."))
             case .changedUnexpectedly:
-                guard !Task.isCancelled else { return InsertionResult(outcome: .failed, message: "Вставка отменена.") }
+                guard !Task.isCancelled else { return InsertionResult(outcome: .failed, message: L("Вставка отменена.")) }
                 if let problem = target.focusProblem() { return InsertionResult(outcome: .failed, message: problem) }
-                return InsertionResult(outcome: .sentUnverified, message: "Ввод завершён; поле изменилось. Точное совпадение автоматически подтвердить не удалось.")
+                return InsertionResult(outcome: .sentUnverified, message: L("Ввод завершён; поле изменилось. Точное совпадение автоматически подтвердить не удалось."))
             case .unavailable:
-                guard !Task.isCancelled else { return InsertionResult(outcome: .failed, message: "Вставка отменена.") }
+                guard !Task.isCancelled else { return InsertionResult(outcome: .failed, message: L("Вставка отменена.")) }
                 if let problem = target.focusProblem() { return InsertionResult(outcome: .failed, message: problem) }
                 // An opaque input is not a confirmed insertion or a known failure.
                 // All events were sent; keep the diagnostic without holding the HUD open.
-                return InsertionResult(outcome: .sentUnverified, message: "События ввода отправлены, но это поле не позволяет подтвердить результат. Проверьте текст в поле.")
+                return InsertionResult(outcome: .sentUnverified, message: L("События ввода отправлены, но это поле не позволяет подтвердить результат. Проверьте текст в поле."))
             }
         } catch { return InsertionResult(outcome: .failed, message: error.localizedDescription) }
     }
@@ -210,7 +210,7 @@ final class LocalTextTarget: TextInputTarget {
         return responder is NSSecureTextField
     }
     func focusProblem() -> String? {
-        NSApp.keyWindow?.firstResponder === responder ? nil : "Выберите исходное поле и нажмите «Вставить в поле»."
+        NSApp.keyWindow?.firstResponder === responder ? nil : L("Выберите исходное поле и нажмите «Вставить в поле».")
     }
     func replaceSelection(_ text: String) -> Bool {
         guard let client = responder as? NSTextInputClient else { return false }
@@ -221,7 +221,7 @@ final class LocalTextTarget: TextInputTarget {
         guard let view = responder as? NSTextView else { return nil }
         return TextInputState(value: view.string, selection: view.selectedRange())
     }
-    func typeUnicode(_ text: String) async throws { throw AppError.message("Это поле не поддерживает ввод текста.") }
+    func typeUnicode(_ text: String) async throws { throw AppError.message(L("Это поле не поддерживает ввод текста.")) }
 }
 
 @MainActor
@@ -236,7 +236,7 @@ private final class ExternalTextTarget: TextInputTarget {
     let initialFrame: CGRect?
     let initialRole: String?
     let initialWindow: AXUIElement?
-    var appName: String { app.localizedName ?? "приложение" }
+    var appName: String { app.localizedName ?? L("приложение") }
 
     init(app: NSRunningApplication, element: AXUIElement?) {
         self.app = app; self.element = element
@@ -252,13 +252,13 @@ private final class ExternalTextTarget: TextInputTarget {
         guard AppControlAccess.canControl(bundleID) else {
             return AppControlAccess.deniedMessage(for: appName)
         }
-        guard !app.isTerminated else { return "Исходное приложение закрыто. Выберите новое поле и нажмите «Вставить в поле»." }
+        guard !app.isTerminated else { return L("Исходное приложение закрыто. Выберите новое поле и нажмите «Вставить в поле».") }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
-            return "Выберите поле в \(appName) и нажмите «Вставить в поле»."
+            return L("Выберите поле в %@ и нажмите «Вставить в поле».", appName)
         }
-        guard !IsSecureEventInputEnabled() else { return "Защищённый ввод включён. Переключитесь в обычное текстовое поле." }
+        guard !IsSecureEventInputEnabled() else { return L("Защищённый ввод включён. Переключитесь в обычное текстовое поле.") }
         let current = TextInserter.focusedElement(pid: app.processIdentifier)
-        if Self.string(current, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return "В поле пароля текст не вводится." }
+        if Self.string(current, kAXSubroleAttribute) == kAXSecureTextFieldSubrole { return L("В поле пароля текст не вводится.") }
         guard let element, let current else { return nil }
         if CFEqual(element, current) { return nil }
         let snapshot = Self.attributes(current, [kAXIdentifierAttribute, kAXRoleAttribute, kAXPositionAttribute,
@@ -271,7 +271,7 @@ private final class ExternalTextTarget: TextInputTarget {
            initialRole == snapshot[kAXRoleAttribute] as? String { return nil }
         if sameWindow, let initialFrame, let currentFrame = Self.frame(snapshot), initialRole == snapshot[kAXRoleAttribute] as? String,
            InputFieldGeometry.isSameField(initialFrame, currentFrame) { return nil }
-        return "Поле ввода изменилось. Нажмите «Вставить в поле», чтобы ввести текст в выбранное поле."
+        return L("Поле ввода изменилось. Нажмите «Вставить в поле», чтобы ввести текст в выбранное поле.")
     }
     func replaceSelection(_ text: String) -> Bool {
         guard !Task.isCancelled, focusProblem() == nil,
@@ -295,15 +295,15 @@ private final class ExternalTextTarget: TextInputTarget {
     }
     func typeUnicode(_ text: String) async throws {
         guard CGPreflightPostEventAccess() else {
-            throw AppError.message("macOS не разрешает отправку клавиш. Нажмите «Копировать» и вставьте текст через ⌘V.")
+            throw AppError.message(L("macOS не разрешает отправку клавиш. Нажмите «Копировать» и вставьте текст через ⌘V."))
         }
         for (index, units) in UnicodeInput.chunks(text).enumerated() {
             if index > 0 { try await Task.sleep(for: .milliseconds(4)) }
             try Task.checkCancellation()
-            if let problem = focusProblem() { throw AppError.message(problem + " Ввод остановлен.") }
+            if let problem = focusProblem() { throw AppError.message(problem + L(" Ввод остановлен.")) }
             let flags = CGEventSource.flagsState(.combinedSessionState)
             guard flags.intersection([.maskControl, .maskCommand, .maskShift, .maskAlternate]).isEmpty else {
-                throw AppError.message("Ввод остановлен: нажата клавиша-модификатор. Текст остался в панели.")
+                throw AppError.message(L("Ввод остановлен: нажата клавиша-модификатор. Текст остался в панели."))
             }
             let (down, up) = try UnicodeInput.events(for: units)
             down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)

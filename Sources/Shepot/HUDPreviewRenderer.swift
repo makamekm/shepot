@@ -26,13 +26,13 @@ enum HUDPreviewRenderer {
             model.processingStep = .editing
             model.processingElapsed = 4.3
             model.lastText = text
-            model.message = "Codex Luna редактирует текст…"
+            model.message = L("Codex Luna редактирует текст…")
             if name == "insertion-access" {
                 model.controlAccess = .unavailable
                 model.phase = .error
                 model.message = AppControlAccess.deniedMessage(for: "TextEdit")
             }
-            model.recorder.status = name == "recording-recovery" ? "Повторяю распознавание GigaAM v4…" : ""
+            model.recorder.status = name == "recording-recovery" ? L("Повторяю распознавание GigaAM v4…") : ""
             let window = NSWindow(contentRect: NSRect(origin: .zero, size: RecordingHUD.panelSize), styleMask: [.borderless], backing: .buffered, defer: false)
             let host = NSHostingView(rootView: RecordingHUD(app: model, recorder: model.recorder))
             host.sizingOptions = []

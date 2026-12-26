@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Shepot",
+    defaultLocalization: "ru",
     platforms: [.macOS(.v14)],
     products: [.executable(name: "Shepot", targets: ["Shepot"])],
     targets: [
@@ -20,6 +21,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "Shepot", dependencies: ["WhisperCore", "SherpaOnnxMacOS", "OnnxruntimeMacOS"],
+            resources: [.process("Resources")],
             linkerSettings: [.linkedLibrary("c++"), .linkedFramework("CoreML")]
         ),
         .testTarget(name: "WhisperCoreTests", dependencies: ["WhisperCore"]),

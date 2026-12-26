@@ -18,6 +18,17 @@ struct Dictation: Codable, Identifiable {
 @MainActor
 final class AppSettings: ObservableObject {
     @Published var microphoneID: String { didSet { defaults.set(microphoneID, forKey: "microphoneID") } }
+    var onInterfaceChange: (() -> Void)?
+    @Published var interfaceLanguage: InterfaceLanguage {
+        didSet {
+            if defaults === UserDefaults.standard {
+                InterfaceLocale.shared.language = interfaceLanguage
+            } else {
+                defaults.set(interfaceLanguage.rawValue, forKey: "interfaceLanguage")
+            }
+            onInterfaceChange?()
+        }
+    }
     @Published var language: SpeechLanguage { didSet { save() } }
     @Published var activationShortcut: ActivationShortcut { didSet { save() } }
     @Published var style: WritingStyle { didSet { save() } }
@@ -37,6 +48,7 @@ final class AppSettings: ObservableObject {
         let shortcut = d.data(forKey: "activationShortcut").flatMap { try? JSONDecoder().decode(ActivationShortcut.self, from: $0) }
         activationShortcut = shortcut?.isValid == true ? shortcut! : .default
         microphoneID = d.string(forKey: "microphoneID") ?? ""
+        interfaceLanguage = InterfaceLanguage(saved: d.string(forKey: "interfaceLanguage"))
         language = SpeechLanguage(saved: d.string(forKey: "language"))
         style = WritingStyle(rawValue: d.string(forKey: "style") ?? "") ?? .clean
         useAI = d.object(forKey: "useAI") as? Bool ?? true
@@ -95,7 +107,7 @@ enum Keychain {
     static func save(_ value: String) throws {
         if value.isEmpty {
             let status = SecItemDelete(query as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw AppError.message("Не удалось удалить ключ из Связки ключей (\(status)).") }
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw AppError.message(L("Не удалось удалить ключ из Связки ключей (%@).", String(status))) }
             return
         }
         let data = Data(value.utf8)
@@ -105,9 +117,9 @@ enum Keychain {
             q[kSecValueData as String] = data
             q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             let added = SecItemAdd(q as CFDictionary, nil)
-            guard added == errSecSuccess else { throw AppError.message("Не удалось сохранить ключ в Связку ключей (\(added)).") }
+            guard added == errSecSuccess else { throw AppError.message(L("Не удалось сохранить ключ в Связку ключей (%@).", String(added))) }
         } else if status != errSecSuccess {
-            throw AppError.message("Не удалось обновить ключ в Связке ключей (\(status)).")
+            throw AppError.message(L("Не удалось обновить ключ в Связке ключей (%@).", String(status)))
         }
     }
 }
@@ -135,7 +147,7 @@ final class HistoryStore: ObservableObject {
             if FileManager.default.fileExists(atPath: url.path) {
                 entries = try JSONDecoder().decode([Dictation].self, from: Data(contentsOf: url))
             }
-        } catch { storageError = "Не удалось прочитать историю: \(error.localizedDescription)" }
+        } catch { storageError = L("Не удалось прочитать историю: %@", error.localizedDescription) }
     }
     func add(_ entry: Dictation) {
         entries.insert(entry, at: 0)
@@ -157,7 +169,7 @@ final class HistoryStore: ObservableObject {
             try JSONEncoder().encode(entries).write(to: url, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             storageError = nil
-        } catch { storageError = "История не сохранена: \(error.localizedDescription)" }
+        } catch { storageError = L("История не сохранена: %@", error.localizedDescription) }
     }
 }
 

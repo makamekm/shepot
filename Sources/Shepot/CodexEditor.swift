@@ -69,7 +69,7 @@ final class CommandRunner: @unchecked Sendable {
                 process.waitUntilExit()
                 lock.lock(); child = nil; lock.unlock()
                 if isCancelled { throw CancellationError() }
-                if timedOut { throw AppError.message("Codex Luna не ответил за \(Int(timeout)) секунд. Будет использован распознанный текст.") }
+                if timedOut { throw AppError.message(L("Codex Luna не ответил за %@ секунд. Будет использован распознанный текст.", String(Int(timeout)))) }
                 return CommandResult(status: process.terminationStatus, output: try Data(contentsOf: outputURL), error: try Data(contentsOf: errorURL))
     }
 }
@@ -153,7 +153,7 @@ struct CodexEditor {
         let selectedPath = executablePath
         let executablePath = Self.nativeExecutable(for: selectedPath)
         guard FileManager.default.isExecutableFile(atPath: executablePath) else {
-            throw AppError.message("Codex CLI не найден. Укажите установленный codex в настройках.")
+            throw AppError.message(L("Codex CLI не найден. Укажите установленный codex в настройках."))
         }
         let prompt = try Self.prompt(text, style: style, dictionary: dictionary)
         if let session, session.executablePath == selectedPath,
@@ -163,10 +163,10 @@ struct CodexEditor {
         guard result.status == 0 else {
             let diagnostic = String(decoding: result.error + result.output, as: UTF8.self).lowercased()
             if diagnostic.contains("login") || diagnostic.contains("unauthorized") || diagnostic.contains("authentication") {
-                throw AppError.message("Войдите в установленный Codex через codex login, затем повторите редактуру.")
+                throw AppError.message(L("Войдите в установленный Codex через codex login, затем повторите редактуру."))
             }
             let detail = Self.diagnostic(result)
-            throw AppError.message("Codex Luna завершился с ошибкой (\(result.status))" + (detail.isEmpty ? ". Проверьте вход, доступ к модели и лимит Codex." : ": \(detail)"))
+            throw AppError.message(L("Codex Luna завершился с ошибкой (%@)", String(result.status)) + (detail.isEmpty ? L(". Проверьте вход, доступ к модели и лимит Codex.") : ": \(detail)"))
         }
         return try Self.parseOutput(result.output)
     }
@@ -183,7 +183,7 @@ struct CodexEditor {
             }
         }
         guard completed, !failed, let answer = answer?.trimmingCharacters(in: .whitespacesAndNewlines), !answer.isEmpty else {
-            throw AppError.message("Codex Luna не вернул завершённый текст. Используется распознанный текст.")
+            throw AppError.message(L("Codex Luna не вернул завершённый текст. Используется распознанный текст."))
         }
         return answer
     }

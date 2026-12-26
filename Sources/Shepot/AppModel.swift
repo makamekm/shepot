@@ -42,7 +42,7 @@ final class AppModel: ObservableObject {
     @Published var editorOutput = ""
     @Published var editorBusy = false
     @Published var editorMessage = ""
-    @Published var codexStatus = "Проверяем установленный Codex…"
+    @Published var codexStatus = L("Проверяем установленный Codex…")
     @Published var codexChecking = false
     @Published var inputTestRunning = false
     @Published var inputTestStatus = ""
@@ -124,7 +124,7 @@ final class AppModel: ObservableObject {
     func beginShortcutCapture() {
         guard !isBusy, !inputTestRunning else { return }
         shortcutCaptureActive = true
-        shortcutCaptureHint = "Нажмите сочетание или F-клавишу. Один модификатор станет двойным нажатием. Esc — отмена."
+        shortcutCaptureHint = L("Нажмите сочетание или F-клавишу. Один модификатор станет двойным нажатием. Esc — отмена.")
         capturedModifier = nil; captureChordUsed = false
         hotkey.captureHandler = { [weak self] event in self?.captureShortcut(event) }
     }
@@ -141,7 +141,7 @@ final class AppModel: ObservableObject {
                 settings.activationShortcut = shortcut
                 cancelShortcutCapture()
                 hotkey.suppressUntilRelease(of: event.keyCode)
-            } else { shortcutCaptureHint = "Добавьте Control, Option или Command либо выберите F1–F20. Esc — отмена." }
+            } else { shortcutCaptureHint = L("Добавьте Control, Option или Command либо выберите F1–F20. Esc — отмена.") }
         } else if event.type == .flagsChanged {
             let flags = ShortcutModifiers(event.modifierFlags)
             if flags.isEmpty {
@@ -175,6 +175,18 @@ final class AppModel: ObservableObject {
         permissionTimer?.invalidate()
         permissionTimer = nil
     }
+    func selectLanguage(_ language: SpeechLanguage) {
+        guard language != settings.language else { return }
+        if phase == .recording {
+            recorder.select(language) { [weak self] in
+                self?.settings.language = language
+                self?.refreshPermissions()
+            }
+        } else if !isBusy {
+            settings.language = language
+            if !language.usesAppleSpeech { recorder.prewarm() }
+        }
+    }
     func toggle() {
         if phase == .recording { finish() }
         else if !isBusy { start() }
@@ -184,11 +196,12 @@ final class AppModel: ObservableObject {
         work?.cancel()
         let id = UUID(); generation = id
         lastText = ""; prepared = nil; recordingHistoryID = nil; timings = []; lastTimingSummary = ""
-        phase = .authorizing; elapsed = 0; message = "Подключаем микрофон…"
+        recorder.transcript = ""
+        phase = .authorizing; elapsed = 0; message = L("Подключаем микрофон…")
         showHUD?()
         target = inserter.captureTarget()
         guard target?.secure != true else {
-            message = "Выбрано поле пароля. Переключитесь в обычное текстовое поле."
+            message = L("Выбрано поле пароля. Переключитесь в обычное текстовое поле.")
             phase = .error; return
         }
         work = Task { @MainActor in
@@ -199,7 +212,7 @@ final class AppModel: ObservableObject {
                 try await recorder.start(language: language, offlineOnly: settings.offlineOnly,
                                          hints: settings.dictionary.map(\.written), microphoneID: settings.microphoneID)
                 guard generation == id, !Task.isCancelled else { return }
-                phase = .recording; startedAt = Date(); message = "Говорите, я записываю"
+                phase = .recording; startedAt = Date(); message = L("Говорите, я записываю")
                 prepareEditing()
                 timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
                     Task { @MainActor in
@@ -248,7 +261,7 @@ final class AppModel: ObservableObject {
         editingTimeout = backend.timeout
         let destination = target
         phase = .processing
-        beginStep(.speech, message: "Завершаю распознавание…")
+        beginStep(.speech, message: L("Завершаю распознавание…"))
         lastText = TextProcessing.clean(recorder.transcript, style: style)
         work = Task { @MainActor in
             defer {
@@ -292,7 +305,7 @@ final class AppModel: ObservableObject {
                 await deliverWithoutEditing(pending, generation: id)
                 return
             }
-            if useAI { beginStep(.editing, message: backend == .codexLuna ? "Codex Luna редактирует текст…" : "AI редактирует текст…") }
+            if useAI { beginStep(.editing, message: backend == .codexLuna ? L("Codex Luna редактирует текст…") : L("AI редактирует текст…")) }
             do {
                 let edited = try await DictationEditing.run(base: base, useAI: useAI, style: style, timeout: backend.timeout) {
                     switch backend {
@@ -300,7 +313,7 @@ final class AppModel: ObservableObject {
                         return try await CodexEditor().edit(raw, style: style, dictionary: dictionary, executablePath: codexPath,
                                                       session: session)
                     case .openAI:
-                        guard let key = Keychain.read(), !key.isEmpty else { throw AppError.message("Добавьте API-ключ в настройках.") }
+                        guard let key = Keychain.read(), !key.isEmpty else { throw AppError.message(L("Добавьте API-ключ в настройках.")) }
                         return try await AIEditor().edit(raw, style: style, dictionary: dictionary, model: model, key: key)
                     }
                 }
@@ -309,7 +322,7 @@ final class AppModel: ObservableObject {
             } catch {
                 guard generation == id, !Task.isCancelled else { return }
                 stopProgress(); phase = .error
-                message = "Обработка прервалась. Распознанный текст сохранён: " + error.localizedDescription
+                message = L("Обработка прервалась. Распознанный текст сохранён: ") + error.localizedDescription
             }
         }
     }
@@ -320,7 +333,7 @@ final class AppModel: ObservableObject {
         if let historyID = pending.historyID, edited.usedAI || edited.text != pending.base {
             history.update(historyID, text: edited.text, usedAI: edited.usedAI)
         }
-        beginStep(.insertion, message: "Ввожу текст…")
+        beginStep(.insertion, message: L("Ввожу текст…"))
         let delivery = await inserter.deliver(edited.text, to: pending.destination)
         guard generation == id, !Task.isCancelled else { return }
         completeInsertion(delivery)
@@ -338,7 +351,7 @@ final class AppModel: ObservableObject {
     }
     private func deliverWithoutEditing(_ pending: PreparedDictation, generation id: UUID) async {
         logger.info("AI skipped by activation shortcut; draft retained")
-        let draft = EditedDictation(text: pending.base, usedAI: false, notice: "Введено без AI по вашему запросу.")
+        let draft = EditedDictation(text: pending.base, usedAI: false, notice: L("Введено без AI по вашему запросу."))
         await deliverPrepared(draft, pending: pending, generation: id)
     }
     private func beginStep(_ step: ProcessingStep, message: String) {
@@ -356,7 +369,7 @@ final class AppModel: ObservableObject {
     }
     private func recordStepDuration() {
         let title: String
-        switch processingStep { case .speech: title = "Речь"; case .editing: title = "AI"; case .insertion: title = "Ввод" }
+        switch processingStep { case .speech: title = L("Речь"); case .editing: title = "AI"; case .insertion: title = L("Ввод") }
         let seconds = ProcessInfo.processInfo.systemUptime - stepStartedAt
         timings.append((title, seconds))
         logger.info("Stage \(title, privacy: .public): \(seconds) seconds")
@@ -364,14 +377,14 @@ final class AppModel: ObservableObject {
     private func stopProgress() {
         if progressTimer != nil { recordStepDuration() }
         progressTimer?.invalidate(); progressTimer = nil
-        lastTimingSummary = timings.map { "\($0.0): \(String(format: "%.1f", $0.1)) с" }.joined(separator: " · ")
+        lastTimingSummary = timings.map { L("%@ · %@ с", $0.0, String(format: "%.1f", $0.1)) }.joined(separator: " · ")
     }
     func retryInsertion() {
         guard !isBusy, !lastText.isEmpty else { return }
         let destination = inserter.captureTarget()
         target = destination
         let id = generation
-        phase = .processing; message = "Вставляю текст…"
+        phase = .processing; message = L("Вставляю текст…")
         work = Task { @MainActor in
             let delivery = await inserter.deliver(lastText, to: destination)
             guard generation == id else { return }
@@ -398,19 +411,19 @@ final class AppModel: ObservableObject {
         Task { @MainActor in
             defer { codexChecking = false }
             guard FileManager.default.isExecutableFile(atPath: path) else {
-                codexStatus = "Codex CLI не найден. Укажите путь к установленному codex."
+                codexStatus = L("Codex CLI не найден. Укажите путь к установленному codex.")
                 return
             }
             do {
                 let status = try await CommandRunner().run(executable: URL(fileURLWithPath: path), arguments: ["login", "status"], timeout: 8)
                 let output = String(decoding: status.output + status.error, as: UTF8.self)
                 if status.status == 0 {
-                    codexStatus = output.contains("ChatGPT") ? "Установлен · вход через ChatGPT · Luna" : "Установлен · вход выполнен · Luna"
+                    codexStatus = output.contains("ChatGPT") ? L("Установлен · вход через ChatGPT · Luna") : L("Установлен · вход выполнен · Luna")
                 } else if output.lowercased().contains("not logged in") || output.lowercased().contains("login") {
-                    codexStatus = "Codex установлен. Выполните codex login в Терминале."
+                    codexStatus = L("Codex установлен. Выполните codex login в Терминале.")
                 } else {
                     let detail = CodexEditor.diagnostic(status)
-                    codexStatus = "Codex не запускается (\(status.status))" + (detail.isEmpty ? "." : ": \(detail)")
+                    codexStatus = L("Codex не запускается (%@)", String(status.status)) + (detail.isEmpty ? "." : ": \(detail)")
                 }
             } catch { codexStatus = error.localizedDescription }
         }
@@ -421,13 +434,13 @@ final class AppModel: ObservableObject {
         inputTestTask = Task { @MainActor in
             defer { inputTestRunning = false }
             for seconds in stride(from: 5, through: 1, by: -1) {
-                inputTestStatus = "Выберите поле ввода. Проверка через \(seconds) сек… Esc — отменить."
+                inputTestStatus = L("Выберите поле ввода. Проверка через %@ сек… Esc — отменить.", String(seconds))
                 do { try await Task.sleep(nanoseconds: 1_000_000_000) }
-                catch { inputTestStatus = "Проверка отменена."; return }
+                catch { inputTestStatus = L("Проверка отменена."); return }
             }
             let destination = inserter.captureTarget()
             target = destination
-            let testText = "Шёпот: проверка ввода 👋"
+            let testText = L("Шёпот: проверка ввода 👋")
             let result = await inserter.deliver(testText, to: destination)
             guard !Task.isCancelled else { return }
             inputTestStatus = result.message
@@ -456,7 +469,7 @@ final class AppModel: ObservableObject {
         timer?.invalidate(); timer = nil
         recorder.cancel()
         phase = .idle
-        message = lastText.isEmpty ? "Отменено." : "Отменено. Распознанный текст сохранён."
+        message = lastText.isEmpty ? L("Отменено.") : L("Отменено. Распознанный текст сохранён.")
         hideHUD?()
     }
     func requestPermissions() {
@@ -480,13 +493,13 @@ final class AppModel: ObservableObject {
                     case .codexLuna:
                         return try await CodexEditor().edit(raw, style: style, dictionary: entries, executablePath: codexPath)
                     case .openAI:
-                        guard let key = Keychain.read(), !key.isEmpty else { throw AppError.message("Добавьте API-ключ в настройках.") }
+                        guard let key = Keychain.read(), !key.isEmpty else { throw AppError.message(L("Добавьте API-ключ в настройках.")) }
                         return try await AIEditor().edit(raw, style: style, dictionary: entries, model: model, key: key)
                     }
                 }
                 editorOutput = edited.text
-                editorMessage = edited.usedAI ? "Готово · \(backend.title)" : (edited.notice.isEmpty ? "Готово · базовая обработка" : edited.notice)
-            } catch { editorOutput = base; editorMessage = error.localizedDescription + " Показана базовая обработка." }
+                editorMessage = edited.usedAI ? L("Готово · %@", backend.title) : (edited.notice.isEmpty ? L("Готово · базовая обработка") : edited.notice)
+            } catch { editorOutput = base; editorMessage = error.localizedDescription + L(" Показана базовая обработка.") }
         }
     }
 }

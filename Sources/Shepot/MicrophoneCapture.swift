@@ -23,17 +23,22 @@ struct MicrophoneList: Sendable {
         let id = preference.isEmpty ? systemID : preference
         guard let input = inputs.first(where: { $0.id == id }) else {
             throw AppError.message(preference.isEmpty
-                ? "Нет системного микрофона. Подключите микрофон или выберите его в настройках диктовки."
-                : "Выбранный микрофон недоступен. Подключите его или выберите другой в настройках диктовки.")
+                ? L("Нет системного микрофона. Подключите микрофон или выберите его в настройках диктовки.")
+                : L("Выбранный микрофон недоступен. Подключите его или выберите другой в настройках диктовки."))
         }
         return input
     }
 }
 
+protocol AudioCapture: AnyObject {
+    func replaceFeed(with next: SpeechAudioFeed)
+    func stop()
+}
+
 /// One capture per dictation. Serialize hardware changes across quick restarts,
 /// keeping blocking AVFoundation operations off both the UI and the sample queue.
-final class MicrophoneCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
-    static let interruption = "Микрофон отключён или недоступен. Подключите его или выберите другой в настройках диктовки."
+final class MicrophoneCapture: NSObject, AudioCapture, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
+    static var interruption: String { L("Микрофон отключён или недоступен. Подключите его или выберите другой в настройках диктовки.") }
     private static let hardware = DispatchQueue(label: "app.shepot.microphone", qos: .userInitiated)
     private var session: AVCaptureSession?
     private var observers: [NSObjectProtocol] = []
@@ -42,7 +47,7 @@ final class MicrophoneCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDel
     private var accepting = true
     private var lastLevelAt: TimeInterval = 0
     private var lastSampleAt: TimeInterval = 0
-    private let feed: SpeechAudioFeed
+    private var feed: SpeechAudioFeed
     private let converter = MicrophonePCMConverter()
     private let onLevel: @MainActor @Sendable (Double) -> Void
     private let onFailure: @MainActor @Sendable (String) -> Void
@@ -75,7 +80,7 @@ final class MicrophoneCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         guard audio.sync(execute: { accepting }) else { throw CancellationError() }
         let input: AVCaptureDeviceInput
         do { input = try AVCaptureDeviceInput(device: device) }
-        catch { throw AppError.message("Не удалось открыть микрофон. \(error.localizedDescription)") }
+        catch { throw AppError.message(L("Не удалось открыть микрофон. %@", error.localizedDescription)) }
         let session = AVCaptureSession()
         self.session = session
         guard session.canAddInput(input) else { throw AppError.message(Self.interruption) }
@@ -114,6 +119,10 @@ final class MicrophoneCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDel
         guard accepting else { return }
         accepting = false
         Task { @MainActor [onFailure] in onFailure(message) }
+    }
+
+    func replaceFeed(with next: SpeechAudioFeed) {
+        audio.sync { feed = next }
     }
 
     func stop() {
@@ -156,7 +165,7 @@ final class MicrophonePCMConverter {
     static let sampleRate = 16_000
     private let target = AVAudioFormat(standardFormatWithSampleRate: Double(sampleRate), channels: 1)
     private var converter: AVAudioConverter?
-    private let unsupported = AppError.message("Не удалось обработать звук. Выберите другой микрофон в настройках диктовки.")
+    private let unsupported = AppError.message(L("Не удалось обработать звук. Выберите другой микрофон в настройках диктовки."))
 
     func convert(_ sample: CMSampleBuffer) throws -> AVAudioPCMBuffer? {
         let count = CMSampleBufferGetNumSamples(sample)

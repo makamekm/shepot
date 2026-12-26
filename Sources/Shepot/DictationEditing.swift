@@ -17,23 +17,23 @@ enum DictationEditing {
                 group.addTask { try await operation() }
                 group.addTask {
                     try await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-                    throw AppError.message("AI не ответил за \(Int(timeout)) секунд.")
+                    throw AppError.message(L("AI не ответил за %@ секунд.", String(Int(timeout))))
                 }
                 defer { group.cancelAll() }
                 guard let text = try await group.next(), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw AppError.message("AI вернул пустой ответ.")
+                    throw AppError.message(L("AI вернул пустой ответ."))
                 }
                 return text
             }
             try Task.checkCancellation()
             guard !isSuspiciouslyShort(edited, comparedTo: base) else {
-                throw AppError.message("AI слишком сильно сократил длинную диктовку. Сохранён полный текст.")
+                throw AppError.message(L("AI слишком сильно сократил длинную диктовку. Сохранён полный текст."))
             }
             let formatted = style == .list ? ListFormatting.normalizeEdited(edited) : edited
             return EditedDictation(text: formatted, usedAI: true)
         } catch {
             try Task.checkCancellation()
-            return EditedDictation(text: base, usedAI: false, notice: "Без AI: \(error.localizedDescription) Использована базовая пунктуация.")
+            return EditedDictation(text: base, usedAI: false, notice: L("Без AI: %@ Использована базовая пунктуация.", error.localizedDescription))
         }
     }
 

@@ -1,64 +1,58 @@
 import AVFoundation
 import Speech
 import Combine
-import OSLog
 
+@MainActor
+protocol SpeechSegment: AnyObject {
+    var feed: SpeechAudioFeed { get }
+    var recognitionLabel: String { get }
+    var failureMessage: String { get }
+    var onText: ((String) -> Void)? { get set }
+    var onStatus: ((String) -> Void)? { get set }
+    var onCheckpoint: ((String) -> Void)? { get set }
+    func prepare() async throws
+    func start()
+    func finish() async throws -> String
+    func cancel()
+}
+
+/// One microphone and one transcript for the entire dictation. Each language
+/// gets a separate feed so that Apple Speech never replays a local segment.
 @MainActor
 final class SpeechRecorder: ObservableObject {
     @Published var transcript = ""
     @Published var level: Double = 0
-    @Published private(set) var isOnDevice = false
     @Published var status = ""
+    @Published private(set) var switching = false
     var onCheckpoint: ((String) -> Void)?
     var onInterruption: ((String) -> Void)?
-    private var capture: MicrophoneCapture?
-    private var feed = SpeechAudioFeed()
     private let gigaAM = GigaAMRecognizer()
-    private var localSession: GigaAMSession?
-    private var previewTask: Task<Void, Never>?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
-    private var recognizer: SFSpeechRecognizer?
-    private var words = SpeechTranscript()
-    private var finishing = false
-    private var recognitionEnded = false
-    private var offlineOnly = false
-    private var recoveries = 0
-    private var lastFailure: NSError?
-    private var lastTextUpdate: TimeInterval = 0
+    private var capture: AudioCapture?
+    private var segment: SpeechSegment?
+    private var completed = ""
     private var sessionID = UUID()
-    private var recognitionID = UUID()
-    private var windowTimer: Timer?
-    private var rotationTask: Task<Void, Never>?
-    private var recoveryTask: Task<Void, Never>?
-    private var rotating = false
-    private var requestStartedAt: TimeInterval = 0
-    private let logger = Logger(subsystem: "app.shepot.mac", category: "Speech")
+    private var makeSegment: ((SpeechLanguage) throws -> SpeechSegment)?
+    private var transition: Task<Void, Never>?
+    private var statusReset: Task<Void, Never>?
+    private var draining = false
+    private var transitionError: Error?
+
+    var recognitionLabel: String { segment?.recognitionLabel ?? L("GigaAM v4 · На устройстве") }
+    var failureMessage: String { segment?.failureMessage ?? L("Не удалось разобрать речь.") }
 
     static var microphoneGranted: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
     static var speechGranted: Bool { SFSpeechRecognizer.authorizationStatus() == .authorized }
-    var recognitionLabel: String {
-        if recognizer == nil { return "GigaAM v4 · На устройстве" }
-        return isOnDevice ? "На устройстве" : "Apple Speech"
-    }
-    var failureMessage: String {
-        if let lastFailure, lastFailure.code != 1110 {
-            return "Служба распознавания Apple прервалась (\(lastFailure.code)). Не удалось получить текст после повторной попытки. Попробуйте ещё раз."
-        }
-        return "Не удалось разобрать речь. Дождитесь индикатора записи и проверьте уровень микрофона."
-    }
-
     static func authorize(for language: SpeechLanguage) async throws {
         if !microphoneGranted {
             let mic = await AVCaptureDevice.requestAccess(for: .audio)
-            guard mic else { throw AppError.message("Разрешите микрофон в Системных настройках → Конфиденциальность и безопасность → Микрофон.") }
+            guard mic else { throw AppError.message(L("Разрешите микрофон в Системных настройках → Конфиденциальность и безопасность → Микрофон.")) }
         }
         try Task.checkCancellation()
         if language.usesAppleSpeech && !speechGranted {
             let status = await withCheckedContinuation { continuation in
                 SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
             }
-            guard status == .authorized else { throw AppError.message("Разрешите распознавание речи в настройках macOS.") }
+            guard status == .authorized else { throw AppError.message(L("Разрешите распознавание речи в настройках macOS.")) }
         }
         try Task.checkCancellation()
     }
@@ -69,233 +63,157 @@ final class SpeechRecorder: ObservableObject {
 
     func start(language: SpeechLanguage, offlineOnly: Bool, hints: [String], microphoneID: String) async throws {
         cancel()
-        transcript = ""; words = SpeechTranscript(); level = 0; status = ""
-        finishing = false; recoveries = 0; lastFailure = nil
-        self.offlineOnly = offlineOnly
-        self.hints = Array(hints.prefix(100))
-        if language.usesAppleSpeech {
-            guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language.rawValue)), recognizer.isAvailable else {
-                throw AppError.message("Распознавание этого языка сейчас недоступно. Проверьте подключение и язык в настройках.")
-            }
-            guard !offlineOnly || recognizer.supportsOnDeviceRecognition else {
-                throw AppError.message("Для этого языка локальное распознавание недоступно. Отключите «Apple Speech только на устройстве» или выберите другой язык.")
-            }
-            self.recognizer = recognizer
-        }
         let id = sessionID
-        feed = SpeechAudioFeed()
-        let input = MicrophoneCapture(feed: feed, onLevel: { [weak self] value in
-            guard let self, self.sessionID == id, !self.finishing else { return }
+        let first = try RecognitionSegment(language: language, offlineOnly: offlineOnly, hints: hints, gigaAM: gigaAM)
+        let input = MicrophoneCapture(feed: first.feed, onLevel: { [weak self] value in
+            guard let self, self.sessionID == id, self.capture != nil else { return }
             self.level = value
         }, onFailure: { [weak self] reason in
-            guard let self, self.sessionID == id, !self.finishing else { return }
+            guard let self, self.sessionID == id, self.capture != nil else { return }
             self.onInterruption?(reason)
         })
-        capture = input
         do {
+            capture = input
             try await input.start(deviceID: microphoneID)
-            guard sessionID == id, !Task.isCancelled else { throw CancellationError() }
-            if let recognizer {
-                // Capture may have already delivered its first buffers while starting.
-                beginRecognition(replay: true, local: recognizer.supportsOnDeviceRecognition)
-            } else {
-                try await gigaAM.prepare()
-                guard sessionID == id, !Task.isCancelled else { throw CancellationError() }
-                isOnDevice = true
-                localSession = GigaAMSession(sampleRate: MicrophonePCMConverter.sampleRate) { [gigaAM] samples, rate in
-                    try await gigaAM.transcribe(samples, sampleRate: rate)
-                }
+            try await first.prepare()
+            try Task.checkCancellation()
+            guard sessionID == id else { throw CancellationError() }
+            begin(first, input: input) { [gigaAM] language in
+                try RecognitionSegment(language: language, offlineOnly: offlineOnly, hints: hints, gigaAM: gigaAM)
             }
         } catch {
             if sessionID == id { cancel() }
             throw error
         }
-        let timer = Timer(timeInterval: localSession == nil ? 0.25 : 0.9, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.sessionID == id, !self.finishing, !self.rotating else { return }
-                if let session = self.localSession {
-                    self.refreshPreview(session, id: id)
-                } else if SpeechWindowPolicy.shouldRotate(bufferedDuration: self.feed.bufferedDuration,
-                                                          requestAge: ProcessInfo.processInfo.systemUptime - self.requestStartedAt) {
-                    self.rotateSegment()
-                }
-            }
-        }
-        windowTimer = timer; RunLoop.main.add(timer, forMode: .common)
     }
 
-    private func refreshPreview(_ session: GigaAMSession, id: UUID) {
-        guard previewTask == nil, feed.bufferedDuration > 0 else { return }
-        previewTask = Task { @MainActor [weak self] in
-            guard let self, self.sessionID == id else { return }
-            do {
-                // Retry a failed window in place. New audio stays in the bounded
-                // feed until the decoder catches up.
-                let audio = self.recoveries == 0 ? self.feed.drainMono() : []
-                try await session.update(audio, final: false, checkpoint: self.commitLocalWindow)
-                self.transcript = session.text
-                self.recoveries = 0
-                self.status = ""
-            } catch {
-                guard self.sessionID == id else { return }
-                self.recoveries += 1
-                self.status = "Повторяю распознавание GigaAM v4…"
-            }
-            self.previewTask = nil
-        }
+    func begin(_ first: SpeechSegment, input: AudioCapture,
+               makeSegment: @escaping (SpeechLanguage) throws -> SpeechSegment) {
+        capture = input
+        self.makeSegment = makeSegment
+        completed = ""
+        transcript = ""
+        status = ""
+        activate(first)
     }
 
-    private func commitLocalWindow(_ text: String) {
-        transcript = text
-        onCheckpoint?(text)
+    private func combined(_ text: String) -> String {
+        [completed, text.trimmingCharacters(in: .whitespacesAndNewlines)]
+            .filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    private var hints: [String] = []
-    private func beginRecognition(replay: Bool, local: Bool) {
-        guard let recognizer else { return }
-        recoveryTask?.cancel(); recoveryTask = nil
-        recognitionID = UUID()
-        feed.detach(); task?.cancel()
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true; request.taskHint = .dictation
-        request.addsPunctuation = true; request.contextualStrings = hints
-        request.requiresOnDeviceRecognition = local
-        self.request = request; isOnDevice = local; recognitionEnded = false
-        requestStartedAt = ProcessInfo.processInfo.systemUptime
-        let id = sessionID, attempt = recognitionID
-        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            Task { @MainActor in
-                guard let self, self.sessionID == id, self.recognitionID == attempt else { return }
-                if let result {
-                    let before = self.words.text
-                    let protected = self.words.accept(result.bestTranscription.formattedString,
-                                                      audioStart: result.bestTranscription.segments.first?.timestamp,
-                                                      audioEnd: result.bestTranscription.segments.last.map { $0.timestamp + $0.duration },
-                                                      audioTimesReliable: result.isFinal || result.speechRecognitionMetadata != nil)
-                    self.transcript = self.words.text
-                    if protected {
-                        self.logger.info("Partial window reset; previous text preserved")
-                        self.onCheckpoint?(self.transcript)
-                    }
-                    if before != self.transcript { self.lastTextUpdate = ProcessInfo.processInfo.systemUptime }
-                    if !self.transcript.isEmpty { self.status = "" }
-                }
-                if let error {
-                    self.lastFailure = error as NSError
-                    self.recognitionEnded = true
-                    self.logger.warning("Recognition interrupted: domain=\(self.lastFailure!.domain, privacy: .public) code=\(self.lastFailure!.code) recovery=\(self.recoveries)")
-                    if self.rotating { return }
-                    if !self.finishing, self.lastFailure?.code == 1110 {
-                        // Silence is a window boundary, not the end of a conversation.
-                        self.rotateSegment(); return
-                    }
-                    if !self.finishing, self.recoveries < 1, self.lastFailure?.code != 1700 {
-                        self.recoveries += 1
-                        self.words.prepareRecovery()
-                        self.status = "Восстанавливаю распознавание. Продолжайте говорить…"
-                        self.beginRecognition(replay: true, local: self.offlineOnly)
-                    } else {
-                        self.feed.detach()
-                        if !self.finishing, self.lastFailure?.code != 1700 {
-                            self.status = "Восстанавливаю распознавание. Уже написанное сохранено…"
-                            self.recoveries += 1
-                            let pause = min(5, self.recoveries)
-                            self.recoveryTask = Task { @MainActor [weak self] in
-                                do { try await Task.sleep(nanoseconds: UInt64(pause) * 1_000_000_000) } catch { return }
-                                guard let self, self.sessionID == id, self.recognitionID == attempt,
-                                      !self.finishing, !self.rotating else { return }
-                                self.recoveryTask = nil
-                                self.words.prepareRecovery()
-                                self.beginRecognition(replay: true, local: self.offlineOnly)
-                            }
-                        }
-                    }
-                } else if result?.isFinal == true {
-                    self.recognitionEnded = true
-                    if !self.finishing, !self.rotating { self.rotateSegment() }
-                }
-            }
-        }
-        feed.attach(request, replay: replay)
-    }
-
-    private func rotateSegment() {
-        guard !finishing, !rotating else { return }
-        rotating = true
-        recoveryTask?.cancel(); recoveryTask = nil
-        let id = sessionID
-        // Microphone capture continues into the next window while the old one finalizes.
-        feed.rotate(retaining: SpeechWindowPolicy.overlap)
-        task?.finish()
-        rotationTask = Task { @MainActor [weak self] in
+    private func activate(_ next: SpeechSegment) {
+        segment = next
+        next.onText = { [weak self] text in
             guard let self else { return }
-            let deadline = ProcessInfo.processInfo.systemUptime + SpeechWindowPolicy.finalizationGrace
-            let earliestRestart = self.requestStartedAt + 0.8
-            while (!self.recognitionEnded || ProcessInfo.processInfo.systemUptime < earliestRestart), ProcessInfo.processInfo.systemUptime < deadline {
-                do { try await Task.sleep(nanoseconds: 30_000_000) } catch { return }
-                guard self.sessionID == id else { return }
+            self.transcript = self.combined(text)
+        }
+        next.onStatus = { [weak self] message in
+            guard let self, self.statusReset == nil else { return }
+            self.status = message
+        }
+        next.onCheckpoint = { [weak self] text in
+            guard let self else { return }
+            self.onCheckpoint?(self.combined(text))
+        }
+        next.start()
+    }
+
+    func select(_ language: SpeechLanguage,
+                authorize: @escaping (SpeechLanguage) async throws -> Void = SpeechRecorder.authorize,
+                onSelected: @escaping () -> Void) {
+        guard !switching, let previous = segment, let input = capture, let makeSegment else { return }
+        let id = sessionID
+        statusReset?.cancel()
+        statusReset = nil
+        switching = true
+        status = ""
+        transition = Task { @MainActor in
+            defer {
+                if sessionID == id {
+                    switching = false
+                    draining = false
+                    transition = nil
+                }
             }
-            guard self.sessionID == id, !Task.isCancelled else { return }
-            self.words.commit(overlapNext: true)
-            self.transcript = self.words.text
-            self.onCheckpoint?(self.transcript)
-            self.recoveries = 0; self.lastFailure = nil; self.rotating = false
-            self.beginRecognition(replay: true, local: self.isOnDevice)
-            self.rotationTask = nil
-            self.logger.info("Recognition window rolled over; microphone kept running")
+            do {
+                try await authorize(language)
+                try Task.checkCancellation()
+                let next = try makeSegment(language)
+                try await next.prepare()
+                try Task.checkCancellation()
+                guard sessionID == id, capture != nil else { return }
+                // From this sample boundary onward, buffer only for the next language.
+                draining = true
+                input.replaceFeed(with: next.feed)
+                onSelected()
+                let final = try await previous.finish()
+                guard sessionID == id, !Task.isCancelled else { return }
+                completed = combined(final)
+                transcript = completed
+                if !completed.isEmpty { onCheckpoint?(completed) }
+                deactivate()
+                status = ""
+                activate(next)
+            } catch {
+                guard sessionID == id, !Task.isCancelled else { return }
+                if draining {
+                    transitionError = error
+                    onInterruption?(error.localizedDescription)
+                } else {
+                    // Permission or availability failure leaves the old feed intact.
+                    status = error.localizedDescription
+                    statusReset = Task { [weak self] in
+                        do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                        self?.status = ""
+                        self?.statusReset = nil
+                    }
+                }
+            }
         }
     }
 
     func finish() async throws -> String {
         let id = sessionID
-        finishing = true
-        recoveryTask?.cancel(); recoveryTask = nil
-        windowTimer?.invalidate(); windowTimer = nil
         stopCapture()
-        if let localSession {
-            // Let the pending preview commit its window, then include every sample
-            // captured during inference, even for a stop before the first tick.
-            await previewTask?.value
-            try Task.checkCancellation()
-            guard sessionID == id else { throw CancellationError() }
-            try await localSession.update(feed.drainMono(), final: true, checkpoint: commitLocalWindow)
-            transcript = localSession.text
-            return transcript
+        if draining {
+            await transition?.value
+        } else {
+            // Never delay Stop waiting for the user to answer a permission prompt.
+            transition?.cancel()
         }
-        guard recognizer != nil else { return transcript }
-        let handover = rotationTask
-        if let handover { await handover.value }
-        guard sessionID == id, !Task.isCancelled else { return "" }
-        let finalReplay = recognitionEnded && lastFailure != nil && lastFailure?.code != 1700 && feed.bufferedDuration > 0
-        if finalReplay {
-            words.prepareRecovery()
-            beginRecognition(replay: true, local: offlineOnly)
-        }
-        feed.endAudio()
-        task?.finish()
-        let start = ProcessInfo.processInfo.systemUptime
-        let needsDrain = finalReplay || handover != nil || start - requestStartedAt < 2
-        // Preserve the latest hypothesis; don't wait a fixed 2.5 seconds for isFinal.
-        while !recognitionEnded, !Task.isCancelled, sessionID == id {
-            let now = ProcessInfo.processInfo.systemUptime
-            let hasActiveText = !words.activeText.isEmpty
-            if !needsDrain, hasActiveText, now - start >= 0.4, now - lastTextUpdate >= 0.3 { break }
-            if now - start >= (hasActiveText && !needsDrain ? 1.2 : 4.0) { break }
-            do { try await Task.sleep(nanoseconds: 30_000_000) } catch { break }
-        }
-        let text = words.text
-        logger.info("Recognition finished: hasText=\(!text.isEmpty) elapsed=\(ProcessInfo.processInfo.systemUptime - start)")
-        return text
+        guard sessionID == id, !Task.isCancelled else { throw CancellationError() }
+        if let transitionError { throw transitionError }
+        guard let segment else { return transcript }
+        let text = try await segment.finish()
+        guard sessionID == id, !Task.isCancelled else { throw CancellationError() }
+        transcript = combined(text)
+        return transcript
     }
+
     func cancel() {
-        sessionID = UUID(); recognitionID = UUID(); finishing = true
-        previewTask?.cancel(); previewTask = nil; localSession = nil
-        windowTimer?.invalidate(); windowTimer = nil
-        rotationTask?.cancel(); rotationTask = nil; rotating = false
-        recoveryTask?.cancel(); recoveryTask = nil
-        stopCapture(); feed.endAudio(); task?.cancel()
-        task = nil; request = nil; recognizer = nil; feed.reset(); level = 0
+        sessionID = UUID()
+        transition?.cancel()
+        transition = nil
+        statusReset?.cancel()
+        statusReset = nil
+        transitionError = nil
+        switching = false
+        draining = false
+        stopCapture()
+        deactivate()
+        makeSegment = nil
+        completed = ""
     }
+
+    private func deactivate() {
+        segment?.onCheckpoint = nil
+        segment?.onText = nil
+        segment?.onStatus = nil
+        segment?.cancel()
+        segment = nil
+    }
+
     private func stopCapture() {
         capture?.stop()
         capture = nil

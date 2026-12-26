@@ -17,26 +17,26 @@ struct ShortcutSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Клавиша активации", systemImage: "keyboard")
+                Label(L("Клавиша активации"), systemImage: "keyboard")
                 Spacer()
-                Picker("Клавиша активации", selection: selection) {
+                Picker(L("Клавиша активации"), selection: selection) {
                     ForEach(ShortcutModifier.allCases) { modifier in
                         Text("\(modifier.symbol) \(modifier.title) × 2").tag(modifier.rawValue)
                     }
-                    Text(settings.activationShortcut.isDoubleTap ? "Своё сочетание…" : settings.activationShortcut.keyLabel).tag("custom")
+                    Text(settings.activationShortcut.isDoubleTap ? L("Своё сочетание…") : settings.activationShortcut.displayKey).tag("custom")
                 }.labelsHidden().frame(width: 210)
-                Button("Изменить…") { app.beginShortcutCapture() }.buttonStyle(QuietButton())
+                Button(L("Изменить…")) { app.beginShortcutCapture() }.buttonStyle(QuietButton())
             }.disabled(app.isBusy || app.inputTestRunning)
             if app.shortcutCaptureActive {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "keyboard.badge.ellipsis")
                     Text(app.shortcutCaptureHint).font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Отмена") { app.cancelShortcutCapture() }.buttonStyle(.plain)
+                    Button(L("Отмена")) { app.cancelShortcutCapture() }.buttonStyle(.plain)
                 }.padding(12).foregroundStyle(Palette.accent).background(Palette.lavender, in: RoundedRectangle(cornerRadius: 9))
             }
-            Text(settings.activationShortcut.instructions).font(.system(size: 11, weight: .medium))
-            Text("Выберите двойное нажатие модификатора или задайте своё сочетание, например ⌥Пробел или F8. Повторное сочетание останавливает запись; при редактировании вставляет без ожидания AI. Выбор сохраняется автоматически.")
+            Text(settings.activationShortcut.displayInstructions).font(.system(size: 11, weight: .medium))
+            Text(L("Выберите двойное нажатие модификатора или задайте своё сочетание, например ⌥Пробел или F8. Повторное сочетание останавливает запись; при редактировании вставляет без ожидания AI. Выбор сохраняется автоматически."))
                 .font(.system(size: 10)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
             if !app.shortcutRegistrationError.isEmpty {
                 Text(app.shortcutRegistrationError).font(.system(size: 11)).foregroundStyle(.orange)
