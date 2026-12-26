@@ -66,6 +66,8 @@ final class AppModel: ObservableObject {
         var historyID: UUID?
     }
     private var prepared: PreparedDictation?
+    private var lunaSession: LunaSession?
+    private(set) var editingTimeout = DictationEditing.maximumWait
     private var skipRequested = false
     private var recordingHistoryID: UUID?
     var showHUD: (() -> Void)?
@@ -182,7 +184,6 @@ final class AppModel: ObservableObject {
         work?.cancel()
         let id = UUID(); generation = id
         lastText = ""; prepared = nil; recordingHistoryID = nil; timings = []; lastTimingSummary = ""
-        skipRequested = false
         phase = .authorizing; elapsed = 0; message = "Подключаем микрофон…"
         showHUD?()
         target = inserter.captureTarget()
@@ -199,6 +200,7 @@ final class AppModel: ObservableObject {
                                          hints: settings.dictionary.map(\.written), microphoneID: settings.microphoneID)
                 guard generation == id, !Task.isCancelled else { return }
                 phase = .recording; startedAt = Date(); message = "Говорите, я записываю"
+                prepareEditing()
                 timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
                     Task { @MainActor in
                         guard let self, self.phase == .recording else { return }
@@ -211,6 +213,13 @@ final class AppModel: ObservableObject {
                 refreshPermissions()
             }
         }
+    }
+    func prepareEditing() {
+        skipRequested = false
+        lunaSession?.cancel()
+        lunaSession = nil
+        guard phase == .recording, settings.useAI, settings.editorBackend == .codexLuna else { return }
+        lunaSession = LunaSession(executablePath: settings.codexPath)
     }
     private func checkpointRecording(_ text: String) {
         guard phase == .recording || (phase == .processing && processingStep == .speech),
@@ -232,11 +241,20 @@ final class AppModel: ObservableObject {
         let model = settings.model
         let backend = settings.editorBackend
         let codexPath = settings.codexPath
+        let session = lunaSession
+        if !useAI || backend != .codexLuna || interruption != nil || session?.executablePath != codexPath {
+            session?.cancel()
+        }
+        editingTimeout = backend.timeout
         let destination = target
         phase = .processing
         beginStep(.speech, message: "Завершаю распознавание…")
         lastText = TextProcessing.clean(recorder.transcript, style: style)
         work = Task { @MainActor in
+            defer {
+                session?.cancel()
+                if lunaSession === session { lunaSession = nil }
+            }
             let raw: String
             do {
                 raw = try await recorder.finish().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -279,7 +297,8 @@ final class AppModel: ObservableObject {
                 let edited = try await DictationEditing.run(base: base, useAI: useAI, style: style, timeout: backend.timeout) {
                     switch backend {
                     case .codexLuna:
-                        return try await CodexEditor().edit(raw, style: style, dictionary: dictionary, executablePath: codexPath)
+                        return try await CodexEditor().edit(raw, style: style, dictionary: dictionary, executablePath: codexPath,
+                                                      session: session)
                     case .openAI:
                         guard let key = Keychain.read(), !key.isEmpty else { throw AppError.message("Добавьте API-ключ в настройках.") }
                         return try await AIEditor().edit(raw, style: style, dictionary: dictionary, model: model, key: key)
@@ -311,7 +330,7 @@ final class AppModel: ObservableObject {
     func skipEditing() {
         guard phase == .processing else { return }
         // A second tap can arrive before the last speech window has finished decoding.
-        if processingStep == .speech { skipRequested = true; return }
+        if processingStep == .speech { skipRequested = true; lunaSession?.cancel(); return }
         guard processingStep == .editing, let pending = prepared else { return }
         let id = UUID(); generation = id
         work?.cancel()
@@ -430,6 +449,7 @@ final class AppModel: ObservableObject {
             logger.info("Cancelled explicitly; hasDraft=\(!self.lastText.isEmpty)")
         }
         stopProgress(); prepared = nil
+        lunaSession?.cancel(); lunaSession = nil
         generation = UUID()
         inputTestTask?.cancel(); inputTestTask = nil
         work?.cancel(); work = nil

@@ -99,7 +99,7 @@ struct SettingsView: View {
                     Button(app.codexChecking ? "Проверяем…" : "Проверить Codex") { app.checkCodex() }.buttonStyle(QuietButton()).disabled(app.codexChecking)
                 }
                 TextField("Путь к установленному codex", text: $settings.codexPath).textFieldStyle(.roundedBorder).accessibilityLabel("Путь к Codex CLI")
-                Text("Используется установленный Codex CLI и ваш вход в Codex. Отдельный API-ключ не нужен; действуют лимиты Codex. Для перефразирования нужен интернет.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
+                Text("Используется установленный Codex CLI и ваш вход в Codex. Отдельный API-ключ не нужен. Когда включена редактура, Шёпот готовит соединение с Luna во время записи. Текст и словарь отправляются после остановки. Действуют лимиты Codex.").font(.system(size: 11)).foregroundStyle(Palette.muted).lineSpacing(3)
             } else {
             HStack(spacing: 9) {
                 SecureField(settings.hasAPIKey ? "Новый API-ключ (текущий сохранён)" : "API-ключ OpenAI", text: $key).textFieldStyle(.roundedBorder).accessibilityLabel("API-ключ OpenAI")
@@ -136,7 +136,7 @@ struct SettingsView: View {
                 }
             if !launchError.isEmpty { Text(launchError).font(.system(size: 11)).foregroundStyle(Palette.muted) }
         }
-        HStack { BrandMark(size: 26); Text("Шёпот \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.2")").font(.system(size: 11, weight: .medium)); Spacer(); Text("Меньше клавиш. Больше вас.").font(.system(size: 11)).foregroundStyle(Palette.muted) }
+        HStack { BrandMark(size: 26); Text("Шёпот \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3.3")").font(.system(size: 11, weight: .medium)); Spacer(); Text("Меньше клавиш. Больше вас.").font(.system(size: 11)).foregroundStyle(Palette.muted) }
     }
     private func card<Content: View>(_ number: String, _ title: String, _ subtitle: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 15) {

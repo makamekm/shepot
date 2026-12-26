@@ -39,9 +39,13 @@ final class ListModeTests: XCTestCase {
         let source = """
         надо подготовить отчёт для Веры и отправить завтра до 18:30 в отчёт включить расходы за сентябрь и сравнение с августом ещё нужно проверить новую версию приложения 1.5 на старом макбуке особенно запись длиннее часа чтобы не пропадало начало диктовки по сайту надо заменить главную фотографию и поправить кнопку заявки на мобильном потому что она уезжает за край экрана потом договориться с Машей о встрече в пятницу после обеда и заранее прислать ей повестку отдельно по документам выгрузить все 250 строк в PDF и сохранить исходную таблицу без изменений а для поддержки написать инструкцию по установке и добавить в неё картинки с разрешениями микрофона и универсального доступа
         """
+        let session = LunaSession(executablePath: executable)
+        defer { session.cancel() }
+        try await Task.sleep(for: .seconds(2.5))
         let started = Date()
-        let result = try await DictationEditing.run(base: TextProcessing.clean(source, style: .list), useAI: true, style: .list) {
-            try await CodexEditor().edit(source, style: .list, dictionary: [], executablePath: executable)
+        let result = try await DictationEditing.run(base: TextProcessing.clean(source, style: .list), useAI: true, style: .list,
+                                                     timeout: CodexEditor.timeout) {
+            try await CodexEditor().edit(source, style: .list, dictionary: [], executablePath: executable, session: session)
         }
         print("Luna list probe: \(String(format: "%.1f", Date().timeIntervalSince(started))) s; \(result.text.components(separatedBy: "\n").count) items\n\(result.text)")
         XCTAssertTrue(result.usedAI, result.notice)

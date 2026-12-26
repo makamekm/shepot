@@ -91,7 +91,7 @@ struct RecordingHUD: View {
                 } else { Spacer() }
                 if app.phase == .processing, app.processingStep == .editing {
                     HStack {
-                        Text("Ожидание AI — до 12 с").font(.system(size: 11)).foregroundStyle(Palette.muted)
+                        Text("Ожидание AI — до \(Int(app.editingTimeout)) с").font(.system(size: 11)).foregroundStyle(Palette.muted)
                         Spacer()
                         Button { app.skipEditing() } label: { Text("Вставить без AI · \(app.settings.activationShortcut.stopLabel)") }.buttonStyle(PrimaryButton(compact: true))
                     }

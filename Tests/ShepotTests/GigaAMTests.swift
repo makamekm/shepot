@@ -172,6 +172,18 @@ final class GigaAMTests: XCTestCase {
         }
     }
 
+    private func synthesize(_ phrase: String, voice: String) async throws -> [Float] {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).aiff")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let say = Process()
+        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        say.arguments = ["-v", voice, "-o", file.path, phrase]
+        try say.run()
+        say.waitUntilExit()
+        XCTAssertEqual(say.terminationStatus, 0)
+        return try await convertedMicrophoneSamples(from: file)
+    }
+
     @MainActor func testBundledModelRecognizesRussianAndEnglish() async throws {
         guard let path = ProcessInfo.processInfo.environment["SHEPOT_GIGAAM_DIR"] else {
             throw XCTSkip("Set SHEPOT_GIGAAM_DIR to a prepared gigaam-v4 directory.")
@@ -186,15 +198,7 @@ final class GigaAMTests: XCTestCase {
             ("Milena", "Сначала проверим расписание поездов на завтра и выберем удобные места возле окна затем купим билеты и договоримся о встрече возле вокзала чтобы успеть сдать тяжёлые чемоданы в багажное отделение и спокойно выпить кофе перед отправлением поезда а вечером позвоним друзьям и расскажем о нашем путешествии",
              ["сначала", "билеты", "чемоданы", "багажное", "выпить кофе", "друзьям", "путешествии"])
         ] {
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).aiff")
-            defer { try? FileManager.default.removeItem(at: file) }
-            let say = Process()
-            say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-            say.arguments = ["-v", voice, "-o", file.path, phrase]
-            try say.run()
-            say.waitUntilExit()
-            XCTAssertEqual(say.terminationStatus, 0)
-            let samples = try await convertedMicrophoneSamples(from: file)
+            let samples = try await synthesize(phrase, voice: voice)
             let session = GigaAMSession(sampleRate: MicrophonePCMConverter.sampleRate) { samples, rate in
                 try await recognizer.transcribe(samples, sampleRate: rate)
             }
@@ -205,6 +209,16 @@ final class GigaAMTests: XCTestCase {
             let text = session.text
             print("\(voice) · \(text)")
             for marker in markers { XCTAssertEqual(text.lowercased().components(separatedBy: marker).count, 2, text) }
+        }
+        let russian = try await synthesize("Встреча начинается завтра утром.", voice: "Milena")
+        let english = try await synthesize("Please send the updated file by Friday.", voice: "Samantha")
+        let mixed = GigaAMSession(sampleRate: MicrophonePCMConverter.sampleRate) { samples, rate in
+            try await recognizer.transcribe(samples, sampleRate: rate)
+        }
+        try await mixed.update(russian + english, final: true) { _ in }
+        print("Mixed speech · \(mixed.text)")
+        for marker in ["завтра", "утром", "file", "friday"] {
+            XCTAssertTrue(mixed.text.localizedCaseInsensitiveContains(marker), mixed.text)
         }
     }
 }
